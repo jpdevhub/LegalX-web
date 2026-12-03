@@ -27,19 +27,39 @@ const backendHost = cspBackendUrl.startsWith('http')
 // itself into production pages — that is where the Vercel mark in the corner
 // came from, and its marketing copy ("Go from idea to live site in minutes")
 // was being picked up as page text by Google's crawler.
+/**
+ * Razorpay needs more than its script host.
+ *
+ * Checkout is an iframe that talks to several razorpay.com subdomains, and the
+ * methods people actually use in India finish by *submitting a form* to one of
+ * them: netbanking hands off to the bank, and a card that triggers 3-D Secure
+ * posts to the issuer's ACS page. `form-action 'self'` blocked every one of
+ * those, so card and netbanking died silently at the last step while UPI —
+ * which completes inside the iframe — looked fine.
+ *
+ * rzp.io is theirs too: QR, UPI intent and some hosted pages are served from
+ * it, so leaving it out breaks scan-to-pay specifically.
+ *
+ * Bank ACS hosts cannot be enumerated — there are hundreds and they change —
+ * so the redirect leg allows https: rather than pretending to a list that
+ * would be wrong the first week. Everything else stays pinned.
+ */
+const RAZORPAY = 'https://*.razorpay.com https://*.rzp.io'
+
 const cspHeader = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://checkout.razorpay.com https://js.stripe.com https://cdn.jsdelivr.net https://cdn.agora.io",
+  `script-src 'self' 'unsafe-eval' 'unsafe-inline' ${RAZORPAY} https://js.stripe.com https://cdn.jsdelivr.net https://cdn.agora.io`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: https: blob:",
-  `connect-src 'self' ${backendHost} https://api.razorpay.com https://lumberjack.razorpay.com https://*.supabase.co https://*.resend.com wss://*.supabase.co https://*.agora.io wss://*.agora.io`,
-  "frame-src 'self' https://checkout.razorpay.com https://api.razorpay.com https://js.stripe.com",
+  `connect-src 'self' ${backendHost} ${RAZORPAY} https://*.supabase.co https://*.resend.com wss://*.supabase.co https://*.agora.io wss://*.agora.io`,
+  `frame-src 'self' ${RAZORPAY} https://js.stripe.com`,
   "media-src 'self' blob:",
   "manifest-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
-  "form-action 'self'",
+  // Razorpay's own hosts, plus the issuing bank a 3-D Secure card is sent to.
+  `form-action 'self' ${RAZORPAY} https:`,
   "object-src 'none'",
   "upgrade-insecure-requests",
 ].join('; ')
