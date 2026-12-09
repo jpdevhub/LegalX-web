@@ -12,7 +12,8 @@ const NAV = [
   { label: 'Dashboard',     href: '/lawyer-dashboard',               icon: 'grid' },
   { label: 'Consultations', href: '/lawyer-dashboard/consultations', icon: 'phone' },
   { label: 'Notifications', href: '/lawyer-dashboard/notifications', icon: 'bell' },
-  { label: 'Documents',     href: '/lawyer-dashboard/documents',     icon: 'doc' },
+  { label: 'Document orders',   href: '/lawyer-dashboard/documents',         icon: 'doc' },
+  { label: 'Document services', href: '/lawyer-dashboard/document-services', icon: 'doc' },
   { label: 'Payouts',       href: '/lawyer-dashboard/payouts',       icon: 'wallet' },
   { label: 'Settings',      href: '/lawyer-dashboard/settings',      icon: 'settings' },
 ]

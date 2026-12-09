@@ -624,3 +624,35 @@ export function takeHomePreviewPaise(pricePaise: number, feeRate: number): numbe
   const rate = Number.isFinite(feeRate) && feeRate >= 0 && feeRate < 1 ? feeRate : 0.2
   return Math.round(pricePaise * (1 - rate))
 }
+
+// ── What the client asked a lawyer to change ──────────────────────────────────
+
+export interface RevisionRequest {
+  number: number
+  /** The client's own words; null when they sent none. */
+  note: string | null
+  at: string
+  /** True once the lawyer has delivered again since the request. */
+  addressed: boolean
+}
+
+/**
+ * The most recent revision request in an order's timeline. The backend records
+ * it as "Client requested revision #N" with ": <note>" appended when the client
+ * wrote one. There is no chat in this release, so this note is the ONLY channel
+ * the client has to say what is wrong — the lawyer's screen must show it.
+ */
+export function latestRevisionRequest(entries: readonly TimelineEntryIn[]): RevisionRequest | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const m = /^Client requested revision #(\d+)(?::\s*([\s\S]*))?$/.exec((entries[i].note ?? '').trim())
+    if (!m) continue
+    const note = m[2]?.trim()
+    return {
+      number: Number(m[1]),
+      note: note ? note : null,
+      at: entries[i].createdAt,
+      addressed: entries.slice(i + 1).some(e => e.status === 'delivered'),
+    }
+  }
+  return null
+}

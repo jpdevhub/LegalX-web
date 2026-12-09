@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  acceptCountdown, buildTimeline, canApprove, canCancel, canRate, canRequestRevision,
+  acceptCountdown, buildTimeline, latestRevisionRequest, canApprove, canCancel, canRate, canRequestRevision,
   classifyPlaceOrderError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise,
   getRequestId, lawyerActions, loadPendingPayment, parseRupeesToPaise, placeOrder, queueTabFor,
   refundChoices, refundState, savePendingPayment, sortLawyers, takeHomePreviewPaise, toLoadState,
@@ -462,5 +462,35 @@ describe('deliverable validation', () => {
   })
   test('honours a configured limit', () => {
     assert.notEqual(validateDeliverable({ name: 'a.pdf', size: 6 * MB, type: 'application/pdf' }, 5), null)
+  })
+})
+
+describe('the revision note reaches the lawyer', () => {
+  const t = (status: string, note: string | null, createdAt: string) => ({ status, note, createdAt })
+  test('the note is extracted from the timeline', () => {
+    const r = latestRevisionRequest([
+      t('delivered', 'Lawyer delivered the document', '2026-12-10T10:00:00Z'),
+      t('in_progress', "Client requested revision #1: Please fix the spelling of my father's name", '2026-12-10T11:00:00Z'),
+    ])
+    assert.deepEqual(r, { number: 1, note: "Please fix the spelling of my father's name", at: '2026-12-10T11:00:00Z', addressed: false })
+  })
+  test('a request with no note still reports that a revision was asked for', () => {
+    const r = latestRevisionRequest([t('in_progress', 'Client requested revision #2', '2026-12-10T11:00:00Z')])
+    assert.equal(r?.note, null)
+    assert.equal(r?.number, 2)
+  })
+  test('the latest request wins, and a later delivery marks it addressed', () => {
+    const r = latestRevisionRequest([
+      t('in_progress', 'Client requested revision #1: first', '2026-12-10T11:00:00Z'),
+      t('delivered', 'Lawyer delivered the document', '2026-12-10T12:00:00Z'),
+      t('in_progress', 'Client requested revision #2: second', '2026-12-10T13:00:00Z'),
+      t('delivered', 'Lawyer delivered the document', '2026-12-10T14:00:00Z'),
+    ])
+    assert.equal(r?.number, 2)
+    assert.equal(r?.note, 'second')
+    assert.equal(r?.addressed, true)
+  })
+  test('no revision requested → null', () => {
+    assert.equal(latestRevisionRequest([t('new', null, '2026-12-10T10:00:00Z')]), null)
   })
 })
