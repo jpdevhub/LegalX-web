@@ -27,12 +27,19 @@ export default function DocumentOrdersPage() {
   const [tab, setTab] = useState<QueueTab>('new')
   const [now, setNow] = useState(() => Date.now())
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setState({ status: 'loading' })
-    setState(await toLoadState(() => apiListOrders()))
-  }, [])
+  // `attempt` re-runs the read: "Try again" (after showing the skeleton) and
+  // coming back to the tab (silently, so the list does not flash).
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const next = await toLoadState(() => apiListOrders())
+      if (!cancelled) setState(next)
+    })()
+    return () => { cancelled = true }
+  }, [attempt])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000)
@@ -41,10 +48,10 @@ export default function DocumentOrdersPage() {
 
   // Coming back to the tab is when new orders are most likely to have arrived.
   useEffect(() => {
-    const onVisible = () => { if (document.visibilityState === 'visible') void load(true) }
+    const onVisible = () => { if (document.visibilityState === 'visible') setAttempt(a => a + 1) }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [load])
+  }, [])
 
   const counts = useMemo(() => {
     const c: Record<QueueTab, number> = { new: 0, active: 0, delivered: 0, closed: 0 }
@@ -84,7 +91,7 @@ export default function DocumentOrdersPage() {
           <p className="text-red-200 font-semibold mb-1">We could not load your orders.</p>
           <p className="text-red-300/80 text-sm mb-1">{state.message}</p>
           <p className="text-red-300/80 text-sm mb-4">This is not an empty queue — it is a problem loading it. Orders waiting for you still have their time limit running, so please try again.</p>
-          <button onClick={() => void load()} className="px-5 py-2.5 rounded-xl bg-[#C9A227] text-[#0A0D14] text-sm font-bold">Try again</button>
+          <button onClick={load} className="px-5 py-2.5 rounded-xl bg-[#C9A227] text-[#0A0D14] text-sm font-bold">Try again</button>
         </div>
       )}
 

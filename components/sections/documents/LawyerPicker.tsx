@@ -20,12 +20,19 @@ export function LawyerPicker({ doc }: { doc: LegalDocument }) {
   const [windowHours, setWindowHours] = useState<number | null>(null)
   const [sort, setSort] = useState<LawyerSort>('price')
 
-  const load = useCallback(async () => {
-    setState({ status: 'loading' })
-    setState(await toLoadState(() => apiGetServiceLawyers(doc.slug)))
-  }, [doc.slug])
+  // `attempt` re-runs the read. The first read starts from the initial
+  // 'loading' state; "Try again" shows the skeleton and then bumps `attempt`.
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const next = await toLoadState(() => apiGetServiceLawyers(doc.slug))
+      if (!cancelled) setState(next)
+    })()
+    return () => { cancelled = true }
+  }, [doc.slug, attempt])
 
   // The acceptance window is a server setting. If it cannot be read, the page
   // says "the acceptance window" rather than guessing a number.
@@ -95,7 +102,7 @@ export function LawyerPicker({ doc }: { doc: LegalDocument }) {
           <div role="alert" className="bg-white dark:bg-white/5 border border-hairline dark:border-white/10 rounded-xl p-8 text-center">
             <p className="text-ink dark:text-white font-semibold mb-1">We could not load the lawyers just now.</p>
             <p className="text-body-sm text-body-text dark:text-slate-400 mb-4">This is a problem on our side, not a sign that nobody is available. Please try again.</p>
-            <button onClick={() => void load()} className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover transition-colors text-body-sm">
+            <button onClick={load} className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover transition-colors text-body-sm">
               Try again
             </button>
           </div>
@@ -158,7 +165,7 @@ function LawyerCard({ lawyer, docSlug }: { lawyer: ServiceLawyer; docSlug: strin
 
       <div className="mt-auto flex items-end justify-between gap-3 pt-4 border-t border-hairline dark:border-white/10">
         <div>
-          <p className="text-label-caps text-muted">Lawyer's price</p>
+          <p className="text-label-caps text-muted">Lawyer&apos;s price</p>
           <p className="text-primary font-bold text-[22px] leading-tight">{formatPaise(lawyer.pricePaise)}</p>
         </div>
         <Link

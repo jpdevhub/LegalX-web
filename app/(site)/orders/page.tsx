@@ -21,14 +21,22 @@ export default function OrdersPage() {
   const [state, setState] = useState<LoadState<OrderSummary[]>>({ status: 'loading' })
   const [now, setNow] = useState(() => Date.now())
 
-  const load = useCallback(async () => {
-    setState({ status: 'loading' })
-    const me = await apiGetMe()
-    if (!me) { router.replace('/login?redirect_to=/orders'); return }
-    setState(await toLoadState(() => apiListOrders()))
-  }, [router])
+  // Starts from the initial 'loading' state; "Try again" flips back to loading
+  // and bumps `attempt`, which re-runs this read.
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const me = await apiGetMe()
+      if (cancelled) return
+      if (!me) { router.replace('/login?redirect_to=/orders'); return }
+      const next = await toLoadState(() => apiListOrders())
+      if (!cancelled) setState(next)
+    })()
+    return () => { cancelled = true }
+  }, [router, attempt])
 
   // Keeps the "time left" labels honest without refetching.
   useEffect(() => {
@@ -58,7 +66,7 @@ export default function OrdersPage() {
             <p className="font-semibold text-ink dark:text-white mb-1">We could not load your orders.</p>
             <p className="text-body-sm text-body-text dark:text-slate-300 mb-1">{state.message}</p>
             <p className="text-body-sm text-body-text dark:text-slate-300 mb-4">Your orders are safe — this is a problem showing them. Please do not place the order again; try loading this page once more.</p>
-            <button onClick={() => void load()} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover text-body-sm">Try again</button>
+            <button onClick={load} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover text-body-sm">Try again</button>
           </div>
         )}
 

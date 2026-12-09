@@ -33,20 +33,25 @@ export default function DocumentServicesPage() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
 
-  const load = useCallback(async () => {
-    setState({ status: 'loading' })
-    const [offerings, cfg] = await Promise.all([
-      toLoadState(() => apiGetOfferings()),
-      toLoadState(() => apiGetConfig()),
-    ])
-    if (cfg.status === 'ok') setConfig(cfg.data)
-    if (offerings.status === 'ok') {
-      setDrafts(Object.fromEntries(offerings.data.map(o => [o.slug, toDraft(o)])))
-    }
-    setState(offerings)
-  }, [])
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const [offerings, cfg] = await Promise.all([
+        toLoadState(() => apiGetOfferings()),
+        toLoadState(() => apiGetConfig()),
+      ])
+      if (cancelled) return
+      if (cfg.status === 'ok') setConfig(cfg.data)
+      if (offerings.status === 'ok') {
+        setDrafts(Object.fromEntries(offerings.data.map(o => [o.slug, toDraft(o)])))
+      }
+      setState(offerings)
+    })()
+    return () => { cancelled = true }
+  }, [attempt])
 
   const minPaise = config?.document_min_price_paise ?? DEFAULT_MIN_OFFERING_PAISE
   const feeRate = config?.platform_fee_rate ?? null
@@ -74,7 +79,7 @@ export default function DocumentServicesPage() {
         <div role="alert" className="p-6 rounded-2xl bg-red-500/10 border border-red-500/25 text-center">
           <p className="text-red-200 font-semibold mb-1">We could not load your services.</p>
           <p className="text-red-300/80 text-sm mb-4">{state.message}</p>
-          <button onClick={() => void load()} className="px-5 py-2.5 rounded-xl bg-[#C9A227] text-[#0A0D14] text-sm font-bold">Try again</button>
+          <button onClick={load} className="px-5 py-2.5 rounded-xl bg-[#C9A227] text-[#0A0D14] text-sm font-bold">Try again</button>
         </div>
       )}
 

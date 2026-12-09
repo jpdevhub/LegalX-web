@@ -66,34 +66,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
   const description = `${doc.title} — ${lawyerState.status === 'ok' && lawyerState.data ? lawyerState.data.name : 'your lawyer'}`
 
-  // ── Load: who, which lawyer at what price, what the wallet holds ───────────
-  const load = useCallback(async () => {
-    setLawyerState({ status: 'loading' })
-    const me = await apiGetMe()
-    if (!mounted.current) return
-    if (!me) {
-      router.replace(`/login?redirect_to=${encodeURIComponent(`/checkout/${doc.slug}?lawyer=${lawyerId}`)}`)
-      return
-    }
-    if (me.role !== 'client') { router.replace('/'); return }
-
-    const [lawyers, w] = await Promise.all([
-      toLoadState(async () => {
-        const res = await apiGetServiceLawyers(doc.slug)
-        return res.lawyers.find(l => l.slug === lawyerId) ?? null
-      }),
-      toLoadState(() => apiGetWallet()),
-      apiGetConfig().then(c => { if (mounted.current) setWindowHours(c.accept_window_hours) }).catch(() => {}),
-    ])
-    if (!mounted.current) return
-    setLawyerState(lawyers)
-    if (lawyers.status === 'ok' && lawyers.data) setShownPricePaise(lawyers.data.pricePaise)
-    if (w.status === 'ok') { setWallet(w.data); setWalletError(false) } else setWalletError(true)
-  }, [doc.slug, lawyerId, router])
-
-  useEffect(() => { void load() }, [load])
-
-  // ── A payment from a previous visit that was never confirmed ───────────────
+  // ── A payment that was captured but not yet confirmed with our server ───────
   const confirmPending = useCallback(async (p: PendingPayment) => {
     if (!gate.current.tryEnter()) return
     setBusy(true)
@@ -111,10 +84,43 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
     }
   }, [doc.slug, lawyerId, router])
 
+  // ── Load: who, which lawyer at what price, what the wallet holds ───────────
+  // `attempt` re-runs the whole read. The first run starts from the initial
+  // 'loading' state; "Try again" shows the skeleton and then bumps it.
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setLawyerState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
+
   useEffect(() => {
-    const p = loadPendingPayment(safeSessionStore())
-    if (p) { setPending(p); void confirmPending(p) }
-  }, [confirmPending])
+    let cancelled = false
+    ;(async () => {
+      const me = await apiGetMe()
+      if (cancelled) return
+      if (!me) {
+        router.replace(`/login?redirect_to=${encodeURIComponent(`/checkout/${doc.slug}?lawyer=${lawyerId}`)}`)
+        return
+      }
+      if (me.role !== 'client') { router.replace('/'); return }
+
+      // A payment from an earlier visit that was never confirmed: lock the form
+      // on it and try to confirm, rather than let the person pay a second time.
+      const unconfirmed = loadPendingPayment(safeSessionStore())
+      if (unconfirmed) { setPending(unconfirmed); void confirmPending(unconfirmed) }
+
+      const [lawyers, w] = await Promise.all([
+        toLoadState(async () => {
+          const res = await apiGetServiceLawyers(doc.slug)
+          return res.lawyers.find(l => l.slug === lawyerId) ?? null
+        }),
+        toLoadState(() => apiGetWallet()),
+        apiGetConfig().then(c => { if (!cancelled) setWindowHours(c.accept_window_hours) }).catch(() => {}),
+      ])
+      if (cancelled) return
+      setLawyerState(lawyers)
+      if (lawyers.status === 'ok' && lawyers.data) setShownPricePaise(lawyers.data.pricePaise)
+      if (w.status === 'ok') { setWallet(w.data); setWalletError(false) } else setWalletError(true)
+    })()
+    return () => { cancelled = true }
+  }, [doc.slug, lawyerId, router, confirmPending, attempt])
 
   // ── Pay ─────────────────────────────────────────────────────────────────────
   async function handlePay() {
@@ -268,7 +274,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
           <div role="alert" className="rounded-xl border border-hairline dark:border-white/10 p-8 text-center">
             <p className="font-semibold text-ink dark:text-white mb-1">We could not load this lawyer&apos;s offer.</p>
             <p className="text-body-sm text-body-text dark:text-slate-400 mb-4">{lawyerState.message}</p>
-            <button onClick={() => void load()} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md text-body-sm">Try again</button>
+            <button onClick={load} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md text-body-sm">Try again</button>
           </div>
         )}
 

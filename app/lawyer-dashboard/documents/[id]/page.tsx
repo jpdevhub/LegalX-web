@@ -38,21 +38,37 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setState({ status: 'loading' })
+  // One read of the order and (when files can exist) its deliverables. Pure: it
+  // returns what it found and sets nothing, so the effect and the handlers can
+  // both use it.
+  const fetchSnapshot = useCallback(async (): Promise<{ detail: LoadState<Loaded>; files: LoadState<Deliverable[]> | null }> => {
     const detail = await toLoadState(() => apiGetOrder(id))
-    if (!mounted.current) return
-    setState(detail)
+    let files: LoadState<Deliverable[]> | null = null
     if (detail.status === 'ok') {
-      const s = detail.data.order.status
-      if (s === 'delivered' || s === 'completed' || s === 'in_progress' || s === 'awaiting_client') {
-        const f = await toLoadState(() => apiGetDeliverables(id))
-        if (mounted.current) setFiles(f)
-      } else setFiles(null)
+      const st = detail.data.order.status
+      if (st === 'delivered' || st === 'completed' || st === 'in_progress' || st === 'awaiting_client') {
+        files = await toLoadState(() => apiGetDeliverables(id))
+      }
     }
+    return { detail, files }
   }, [id])
 
-  useEffect(() => { if (isUuid(id)) void load() }, [id, load])
+  // For handlers: "Try again" (shows the skeleton) and the re-read after every action.
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setState({ status: 'loading' })
+    const snap = await fetchSnapshot()
+    if (mounted.current) { setState(snap.detail); setFiles(snap.files) }
+  }, [fetchSnapshot])
+
+  useEffect(() => {
+    if (!isUuid(id)) return
+    let cancelled = false
+    ;(async () => {
+      const snap = await fetchSnapshot()
+      if (!cancelled) { setState(snap.detail); setFiles(snap.files) }
+    })()
+    return () => { cancelled = true }
+  }, [id, fetchSnapshot])
 
   useEffect(() => {
     let cancelled = false
