@@ -283,6 +283,12 @@ describe('a failed read is an error, never an empty list', () => {
     assert.equal(s.status, 'error')
     assert.equal(s.status === 'error' ? s.message : '', 'Could not load your orders')
   })
+  test('the HTTP status is carried so a 404 can be told from an outage', async () => {
+    const s = await toLoadState(async () => { throw new ApiErr('Order not found', 404) })
+    assert.equal(s.status === 'error' ? s.httpStatus : null, 404)
+    const net = await toLoadState(async () => { throw new TypeError('Failed to fetch') })
+    assert.equal(net.status === 'error' ? net.httpStatus : 'x', undefined)
+  })
   test('a non-Error rejection still yields a message', async () => {
     const s = await toLoadState(async () => { throw 'nope' })
     assert.equal(s.status === 'error' ? s.message.length > 0 : false, true)

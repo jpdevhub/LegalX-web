@@ -40,7 +40,7 @@ export function statusLabel(status: string): string {
 export type LoadState<T> =
   | { status: 'loading' }
   | { status: 'ok'; data: T }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; /** HTTP status when the server answered; absent for a network failure. */ httpStatus?: number }
 
 /**
  * Runs a read and reports success or failure explicitly. The existing helpers
@@ -54,7 +54,8 @@ export async function toLoadState<T>(read: () => Promise<T>): Promise<LoadState<
     return { status: 'ok', data: await read() }
   } catch (err) {
     const message = err instanceof Error && err.message ? err.message : 'Something went wrong. Please try again.'
-    return { status: 'error', message }
+    const httpStatus = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : undefined
+    return { status: 'error', message, httpStatus }
   }
 }
 

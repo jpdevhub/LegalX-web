@@ -39,14 +39,15 @@ export default function DocumentsPage() {
                 <Link
                   href={`/documents/${doc.slug}`}
                   className="group flex flex-col h-full bg-white dark:bg-surface-dark border border-hairline dark:border-hairline-dark rounded-md p-6 hover:border-primary/40 transition-colors duration-150"
-                  aria-label={`${doc.title} — ${doc.price}`}
+                  aria-label={`${doc.title} — priced by the lawyer you choose`}
                 >
                   {/* Tag + price row */}
                   <div className="flex items-center justify-between mb-5">
                     <span className="text-[11px] font-semibold text-muted uppercase tracking-wide">
                       {doc.tag}
                     </span>
-                    <span className="text-body-sm font-bold text-primary">{doc.price}</span>
+                    {/* Each lawyer sets their own price; it is shown on the service page. */}
+                    <span className="text-[11px] font-semibold text-primary">Lawyer-priced</span>
                   </div>
 
                   <h2 className="text-body-md font-semibold text-ink dark:text-white mb-2 group-hover:text-primary transition-colors duration-150">

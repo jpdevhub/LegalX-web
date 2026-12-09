@@ -18,7 +18,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!doc) return {}
   return {
     title: doc.title,
-    description: `${doc.shortDesc} ${doc.price}. Handled by qualified legal professionals. ${doc.duration}.`,
+    // No price in the description: each lawyer sets their own.
+    description: `${doc.shortDesc} Handled by qualified legal professionals. ${doc.duration}.`,
   }
 }
 

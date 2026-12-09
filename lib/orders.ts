@@ -1,0 +1,268 @@
+/**
+ * Document orders — the API calls behind the lawyer-priced document flow.
+ *
+ * Every call goes through `apiFetch`, which adds the x-csrf-token header to
+ * every mutation and handles session refresh; the one multipart upload does the
+ * same by hand (see apiDeliverOrder). None of these swallow errors: a failed read
+ * must reach the screen as a failure, not as an empty list. The rules that decide
+ * what to send and what to do with the answer live in lib/orderLogic.ts.
+ */
+
+import { apiFetch, apiCsrfHeaders, apiGetMe } from './api'
+import type { CreateResponse, PlaceOrderInput, RefundMethod } from './orderLogic'
+
+// ── Shapes (see docs/W1A_API_MAP.md) ──────────────────────────────────────────
+
+export interface AppConfig {
+  accept_window_hours: number
+  max_revisions: number
+  document_min_price_paise: number
+  platform_fee_rate: number
+  deliverable_max_mb: number
+}
+
+export interface ServiceLawyer {
+  /** The lawyer's account id — what POST /api/orders calls `lawyerId`. */
+  slug: string
+  name: string
+  initials: string
+  photoUrl: string | null
+  experience: number
+  rating: number
+  reviewCount: number
+  languages: string[]
+  pricePaise: number
+  priceRupees: number
+  turnaroundDays: number | null
+}
+
+export interface ServiceLawyersResponse {
+  slug: string
+  available: boolean
+  lawyers: ServiceLawyer[]
+  govtDuty?: string | null
+}
+
+export interface OrderSummary {
+  id: string
+  orderNumber: string
+  serviceSlug: string
+  lawyerId: string | null
+  status: string
+  pricePaise: number | null
+  priceRupees: number | null
+  payMethod: string
+  acceptDeadline: string | null
+  createdAt: string
+}
+
+export interface OrderDetail extends OrderSummary {
+  customerNotes: string | null
+  revisionCount: number
+  maxRevisions: number
+  rating: number | null
+  ratingComment: string | null
+  deliveredAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+  counterpartyName: string | null
+  refund: {
+    method: string | null
+    amountPaise: number | null
+    bonusPaise: number | null
+    refundedAt: string | null
+  }
+}
+
+export interface OrderTimelineEntry { status: string; note: string | null; createdAt: string }
+
+export interface Deliverable {
+  id: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  /** A signed link, valid for about an hour. Fetch fresh rather than storing it. */
+  url: string
+  createdAt: string
+}
+
+export type CancelRefund =
+  | { ok: true; method: string; amountPaise: number; bonusPaise: number }
+  | { ok: false; pending: true; message: string }
+
+export interface DocumentOffering {
+  slug: string
+  title: string
+  govtDutyNote: string | null
+  enabled: boolean
+  pricePaise: number | null
+  priceRupees: number | null
+  turnaroundDays: number | null
+  /** The server's own "You will receive ₹X…" sentence; null until a price is saved. */
+  takeHome: string | null
+  updatedAt: string | null
+}
+
+// ── Public reads ──────────────────────────────────────────────────────────────
+
+export async function apiGetConfig(): Promise<AppConfig> {
+  return (await apiFetch<{ config: AppConfig }>('/api/config')).config
+}
+
+export async function apiGetServiceLawyers(slug: string): Promise<ServiceLawyersResponse> {
+  return apiFetch<ServiceLawyersResponse>(`/api/services/${encodeURIComponent(slug)}/lawyers`)
+}
+
+// ── Client: place, pay, read ──────────────────────────────────────────────────
+
+/**
+ * Creates the order. `expectedPricePaise` (the price on screen) and
+ * `clientRequestId` (one per purchase attempt) are what make this safe to call
+ * again after a timeout; see placeOrder in orderLogic.ts.
+ */
+export async function apiPostOrder(body: PlaceOrderInput): Promise<CreateResponse> {
+  return apiFetch<CreateResponse>('/api/orders', {
+    method: 'POST',
+    body: JSON.stringify({
+      serviceSlug: body.serviceSlug,
+      lawyerId: body.lawyerId,
+      payMethod: body.payMethod,
+      ...(body.customerNotes?.trim() ? { customerNotes: body.customerNotes.trim() } : {}),
+      expectedPricePaise: body.expectedPricePaise,
+      clientRequestId: body.clientRequestId,
+    }),
+  })
+}
+
+export async function apiVerifyOrderPayment(input: {
+  razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string
+}): Promise<{ ok: true; order: OrderSummary }> {
+  return apiFetch('/api/orders/razorpay/verify', { method: 'POST', body: JSON.stringify(input) })
+}
+
+export async function apiListOrders(): Promise<OrderSummary[]> {
+  return (await apiFetch<{ orders: OrderSummary[] }>('/api/orders')).orders
+}
+
+export async function apiGetOrder(id: string): Promise<{ order: OrderDetail; timeline: OrderTimelineEntry[] }> {
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}`)
+}
+
+export async function apiGetDeliverables(id: string): Promise<Deliverable[]> {
+  return (await apiFetch<{ deliverables: Deliverable[] }>(`/api/orders/${encodeURIComponent(id)}/deliverables`)).deliverables
+}
+
+export async function apiCancelOrder(id: string, refundMethod: RefundMethod): Promise<{ order: OrderSummary; refund: CancelRefund }> {
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST', body: JSON.stringify({ refundMethod }),
+  })
+}
+
+export async function apiRequestRevision(id: string, note: string): Promise<{ order: OrderSummary }> {
+  const trimmed = note.trim()
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/request-revision`, {
+    method: 'POST', body: JSON.stringify(trimmed ? { note: trimmed } : {}),
+  })
+}
+
+export async function apiApproveOrder(id: string): Promise<{ order: OrderSummary }> {
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export async function apiRateOrder(id: string, rating: number, comment: string): Promise<{ ok: true; rating: number; comment: string | null }> {
+  const trimmed = comment.trim()
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/rate`, {
+    method: 'POST', body: JSON.stringify({ rating, ...(trimmed ? { comment: trimmed } : {}) }),
+  })
+}
+
+// ── Lawyer: offerings and the order queue ─────────────────────────────────────
+
+export async function apiGetOfferings(): Promise<DocumentOffering[]> {
+  return (await apiFetch<{ offerings: DocumentOffering[] }>('/api/lawyers/me/document-offerings')).offerings
+}
+
+export async function apiPutOffering(
+  slug: string,
+  body: { enabled: boolean; pricePaise?: number; turnaroundDays?: number },
+): Promise<DocumentOffering> {
+  return (await apiFetch<{ offering: DocumentOffering }>(
+    `/api/lawyers/me/document-offerings/${encodeURIComponent(slug)}`,
+    { method: 'PUT', body: JSON.stringify(body) },
+  )).offering
+}
+
+export async function apiAcceptOrder(id: string): Promise<{ order: OrderSummary }> {
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export async function apiStartOrder(id: string): Promise<{ order: OrderSummary }> {
+  return apiFetch(`/api/orders/${encodeURIComponent(id)}/start`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+/**
+ * Uploads the finished document and marks the order delivered.
+ *
+ * Multipart, so it cannot use apiFetch's JSON headers — but it sends the same
+ * x-csrf-token, fetched if the cookie is not there yet. One 401 is recovered by
+ * refreshing the session and sending once more; anything else is reported as is.
+ * Delivering twice is harmless: the server refuses a second delivery with a 409.
+ */
+export async function apiDeliverOrder(id: string, file: File): Promise<{ order: OrderSummary }> {
+  const send = async (): Promise<Response> => {
+    const form = new FormData()
+    form.append('file', file)
+    return fetch(`/api/orders/${encodeURIComponent(id)}/deliver`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: await apiCsrfHeaders(), // no Content-Type: the browser sets the multipart boundary
+      body: form,
+    })
+  }
+
+  let res: Response
+  try {
+    res = await send()
+    if (res.status === 401) {
+      await apiGetMe({ fresh: true }) // spends the refresh cookie if it can
+      res = await send()
+    }
+  } catch {
+    throw new Error('The upload did not finish. Check your connection and try again.')
+  }
+
+  if (!res.ok) {
+    let msg = ''
+    try { msg = ((await res.json()) as { error?: string }).error ?? '' } catch { /* not JSON */ }
+    if (res.status === 413) msg = 'That file is too large to upload.'
+    throw new Error(msg || `Upload failed (${res.status}). Please try again.`)
+  }
+  return res.json()
+}
+
+// ── Browser helpers ───────────────────────────────────────────────────────────
+
+/** sessionStorage, or null where the browser blocks it (access itself can throw). */
+export function safeSessionStore(): import('./orderLogic').KeyValueStore | null {
+  try {
+    if (typeof window === 'undefined') return null
+    const s = window.sessionStorage
+    s.getItem('lx:probe')
+    return s
+  } catch {
+    return null
+  }
+}
+
+/** A fresh idempotency key. crypto.randomUUID needs a secure context; fall back if absent. */
+export function newRequestId(): string {
+  const c = (typeof globalThis !== 'undefined' ? globalThis.crypto : undefined) as Crypto | undefined
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID()
+  const b = new Uint8Array(16)
+  if (c) c.getRandomValues(b)
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
