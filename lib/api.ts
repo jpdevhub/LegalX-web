@@ -1389,11 +1389,6 @@ export async function apiUploadChatAttachment(
   consultationId: string,
   file: File
 ): Promise<{ path: string; name: string; size: number }> {
-  const csrfToken = document.cookie
-    .split('; ')
-    .find(r => r.startsWith(`${CSRF_COOKIE_NAME}=`))
-    ?.split('=')[1]
-
   const formData = new FormData()
   formData.append('file', file)
 
@@ -1402,7 +1397,8 @@ export async function apiUploadChatAttachment(
     {
       method: 'POST',
       credentials: 'include',
-      headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+      // Same token source as apiFetch: decoded, and fetched if the cookie is absent.
+      headers: await apiCsrfHeaders(),
       body: formData, // multipart — the browser sets the boundary
     }
   )
@@ -1555,20 +1551,16 @@ export async function apiUploadLawyerDoc(
   file: File,
   docType: 'profile_photo' | 'enrolment_cert' | 'bar_id_front' | 'bar_id_back' | 'govt_id'
 ): Promise<{ path: string }> {
-  // Use the same cookie name as the backend sets: 'csrf_token'
-  const csrfToken = document.cookie
-    .split('; ')
-    .find(r => r.startsWith(`${CSRF_COOKIE_NAME}=`))
-    ?.split('=')[1]
-
   const formData = new FormData()
   formData.append('file', file)
 
   const res = await fetch(`/api/upload/lawyer-doc?docType=${docType}`, {
     method: 'POST',
     credentials: 'include',
-    // x-csrf-token header is checked by validateCsrf before multer runs
-    headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+    // x-csrf-token is checked by validateCsrf before multer runs. Taken from the
+    // same place apiFetch takes it (decoded; fetched if the cookie is absent), so
+    // this upload can never go out without one.
+    headers: await apiCsrfHeaders(),
     body: formData, // multipart — do NOT set Content-Type, browser sets boundary
   })
   if (!res.ok) {
