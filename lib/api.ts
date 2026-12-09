@@ -74,6 +74,42 @@ async function ensureCsrfToken(): Promise<string | undefined> {
 
 type FetchOptions = RequestInit & { skipCredentials?: boolean; skipCsrf?: boolean }
 
+/**
+ * A non-2xx answer from the backend.
+ *
+ * Still an `Error` with the same friendly `message` every caller already reads,
+ * so nothing that catches `err.message` changes. It additionally carries what a
+ * money flow has to branch on: the HTTP status, the backend's machine `code`
+ * (PRICE_CHANGED, INSUFFICIENT_FUNDS …) and the rest of the JSON body (the new
+ * price rides along on PRICE_CHANGED).
+ *
+ * The distinction that matters most is what it is NOT: a network failure never
+ * becomes an ApiError. "The server answered no" and "we never heard back" are
+ * different facts, and only the second may have moved money.
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string | undefined
+  readonly body: Record<string, unknown>
+  constructor(message: string, status: number, body: Record<string, unknown>) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.body = body
+    this.code = typeof body.code === 'string' ? body.code : undefined
+  }
+}
+
+/**
+ * The CSRF header for a request that bypasses apiFetch (multipart uploads).
+ * Fetches a token when the cookie is not there yet, exactly as apiFetch does, so
+ * an upload never goes out without one.
+ */
+export async function apiCsrfHeaders(): Promise<Record<string, string>> {
+  const token = await ensureCsrfToken()
+  return token ? { [CSRF_HEADER_NAME]: token } : {}
+}
+
 // One shared refresh across concurrent 401s. A page that fires five requests
 // at once must not trigger five refreshes — Supabase rotates refresh tokens,
 // so the later calls would present an already-spent token and log the user out.
@@ -204,9 +240,9 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
   }
 
   if (!res.ok) {
-    let body: { error?: string } = {}
+    let body: Record<string, unknown> & { error?: string } = {}
     try { body = await res.json() } catch { /* ignore */ }
-    const serverMsg = body.error
+    const serverMsg = typeof body.error === 'string' ? body.error : undefined
 
     // Map common status codes to user-friendly messages
     const friendlyMessages: Record<number, string> = {
@@ -221,7 +257,11 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
       503: 'Service temporarily unavailable. Please try again.',
     }
 
-    throw new Error(friendlyMessages[res.status] ?? serverMsg ?? `Request failed (${res.status})`)
+    throw new ApiError(
+      friendlyMessages[res.status] ?? serverMsg ?? `Request failed (${res.status})`,
+      res.status,
+      body,
+    )
   }
 
   return res.json()
