@@ -8,8 +8,26 @@
  * what to send and what to do with the answer live in lib/orderLogic.ts.
  */
 
-import { apiFetch, apiCsrfHeaders, apiGetMe } from './api'
+import { ApiError, apiFetch as rawApiFetch, apiCsrfHeaders, apiGetMe } from './api'
 import type { CreateResponse, PlaceOrderInput, RefundMethod } from './orderLogic'
+
+/**
+ * apiFetch with the stock sign-up wording taken out. When the server sends no
+ * message, apiFetch falls back to lines written for the login form ("An account
+ * with this email already exists", "Invalid email or password"), which make no
+ * sense on a cancel or approve button. Messages the server did send pass through.
+ */
+async function apiFetch<T>(path: string, options?: Parameters<typeof rawApiFetch>[1]): Promise<T> {
+  try {
+    return await rawApiFetch<T>(path, options)
+  } catch (err) {
+    if (err instanceof ApiError && err.serverMessage === undefined) {
+      if (err.status === 401) throw new ApiError('Please sign in again to continue.', err.status, err.body)
+      if (err.status === 409) throw new ApiError('That is no longer possible for this order. Please refresh and check its status.', err.status, err.body)
+    }
+    throw err
+  }
+}
 
 // ── Shapes (see docs/W1A_API_MAP.md) ──────────────────────────────────────────
 
@@ -247,6 +265,24 @@ export function safeSessionStore(): import('./orderLogic').KeyValueStore | null 
   try {
     if (typeof window === 'undefined') return null
     const s = window.sessionStorage
+    s.getItem('lx:probe')
+    return s
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Durable storage for what must outlive the tab: the order attempt's key and a
+ * captured-but-unconfirmed payment. Two tabs share it, so they share one key and
+ * cannot make two orders; closing the tab does not lose a paid-for order's
+ * reference. Null when the browser refuses storage (the logic then keeps a copy
+ * in memory for the page).
+ */
+export function safeLocalStore(): import('./orderLogic').KeyValueStore | null {
+  try {
+    if (typeof window === 'undefined') return null
+    const s = window.localStorage
     s.getItem('lx:probe')
     return s
   } catch {

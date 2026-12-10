@@ -139,9 +139,21 @@ export function isUuid(v: unknown): v is string {
   return typeof v === 'string' && UUID_RE.test(v)
 }
 
+/** An attempt that was never confirmed is forgotten after this long. */
+export const ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000
+
+export interface AttemptOpts {
+  /** Whose attempt. Two people on one browser never share a key. */
+  userId?: string
+  /** Injected so tests can move the clock. */
+  now?: number
+}
+
+interface AttemptRecord { id: string; at: number; uncertain?: boolean }
+
 /**
- * The key is per (service, lawyer, payment method), and survives price changes
- * and page reloads until the order is confirmed.
+ * The key is per (user, service, lawyer, payment method), and survives price
+ * changes and page reloads until the order is confirmed.
  *
  * Why not a fresh key whenever the price changes: if the first request actually
  * went through but its answer was lost, and the lawyer then changed the price,
@@ -152,8 +164,32 @@ export function isUuid(v: unknown): v is string {
  * a Razorpay attempt could settle the payment into the earlier coins order and
  * leave the person charged with nothing new to show for it.
  */
-export function requestKeyName(slug: string, lawyerId: string, payMethod: PayMethod): string {
-  return `lx:order-attempt:${slug}:${lawyerId}:${payMethod}`
+export function requestKeyName(slug: string, lawyerId: string, payMethod: PayMethod, userId = ''): string {
+  return `lx:order-attempt:${userId}:${slug}:${lawyerId}:${payMethod}`
+}
+
+function parseAttempt(raw: string | null | undefined, now: number): AttemptRecord | null {
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw) as Partial<AttemptRecord>
+    if (!isUuid(v.id) || typeof v.at !== 'number') return null
+    if (now - v.at > ATTEMPT_TTL_MS || v.at > now + 60_000) return null
+    return { id: v.id, at: v.at, uncertain: v.uncertain === true }
+  } catch { return null }
+}
+
+function readAttempt(store: KeyValueStore | null, name: string, now: number): AttemptRecord | null {
+  try {
+    const rec = parseAttempt(store?.getItem(name), now)
+    if (rec) return rec
+  } catch { /* fall through to memory */ }
+  return parseAttempt(memoryKeys.get(name), now)
+}
+
+function writeAttempt(store: KeyValueStore | null, name: string, rec: AttemptRecord): void {
+  const raw = JSON.stringify(rec)
+  memoryKeys.set(name, raw)
+  try { store?.setItem(name, raw) } catch { /* memory copy is enough */ }
 }
 
 export function getRequestId(
@@ -162,18 +198,36 @@ export function getRequestId(
   slug: string,
   lawyerId: string,
   payMethod: PayMethod,
+  opts: AttemptOpts = {},
 ): string {
-  const name = requestKeyName(slug, lawyerId, payMethod)
-  try {
-    const existing = store?.getItem(name) ?? null
-    if (isUuid(existing)) return existing
-  } catch { /* fall through to memory */ }
-  const mem = memoryKeys.get(name)
-  if (isUuid(mem)) return mem
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
+  const now = opts.now ?? Date.now()
+  const existing = readAttempt(store, name, now)
+  if (existing) return existing.id
   const fresh = newId()
-  memoryKeys.set(name, fresh)
-  try { store?.setItem(name, fresh) } catch { /* memory copy is enough */ }
+  writeAttempt(store, name, { id: fresh, at: now })
   return fresh
+}
+
+/**
+ * Remembers that the last request for this attempt got no clear answer, so the
+ * order may exist. Survives a reload: the screen stays locked to "retry the same
+ * order" instead of letting the person start something different.
+ */
+export function markAttemptUncertain(
+  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, opts: AttemptOpts = {},
+): void {
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
+  const now = opts.now ?? Date.now()
+  const rec = readAttempt(store, name, now)
+  if (rec) writeAttempt(store, name, { ...rec, uncertain: true })
+}
+
+export function isAttemptUncertain(
+  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, opts: AttemptOpts = {},
+): boolean {
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
+  return readAttempt(store, name, opts.now ?? Date.now())?.uncertain === true
 }
 
 /** Call once the order is confirmed (or the person starts over on purpose). */
@@ -182,8 +236,9 @@ export function clearRequestId(
   slug: string,
   lawyerId: string,
   payMethod: PayMethod,
+  opts: AttemptOpts = {},
 ): void {
-  const name = requestKeyName(slug, lawyerId, payMethod)
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
   memoryKeys.delete(name)
   try { store?.removeItem(name) } catch { /* nothing to clear */ }
 }
@@ -299,6 +354,11 @@ export function classifyPlaceOrderError(err: unknown): PlaceOrderFailure {
     return { ok: false, kind: 'not_signed_in', message: 'Please sign in again to place your order.' }
   }
   if (status === 403) {
+    // A missing or stale CSRF token is also a 403. Telling a real client they
+    // are "the wrong account" would be both false and a dead end.
+    if (/csrf/i.test(err.message)) {
+      return { ok: false, kind: 'rejected', message: 'Your session needs refreshing. Please reload this page and try again. Nothing was charged.' }
+    }
     return { ok: false, kind: 'wrong_account', message: 'Only client accounts can order documents.' }
   }
   if (status === 409 || status === 404) {
@@ -339,56 +399,127 @@ export async function placeOrder(
     return classifyPlaceOrderError(err)
   }
 
+  const asString = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+
   if (res.paid === true) {
-    return { ok: true, kind: 'paid', order: res.order, deduped: Boolean((res as { deduped?: boolean }).deduped) }
+    const order = (res as { order?: Partial<CreatedOrder> }).order
+    // "Paid" with nothing to open: the money may have moved, so this is not a
+    // failure we can call harmless. Send the person to My orders, not a retry.
+    if (!order || !asString(order.id)) {
+      return {
+        ok: false, kind: 'unknown_outcome',
+        message: 'We could not read the confirmation for your order. Please check My orders before trying again — retrying here is safe.',
+      }
+    }
+    return { ok: true, kind: 'paid', order: order as CreatedOrder, deduped: Boolean((res as { deduped?: boolean }).deduped) }
   }
   if (res.paid === false && res.razorpay) {
-    if (res.razorpay.amount !== input.expectedPricePaise) {
+    const r = res.razorpay
+    // A coins order must never turn into a card payment.
+    if (input.payMethod !== 'razorpay') {
+      return { ok: false, kind: 'rejected', message: 'Unexpected answer from the server. Nothing was charged.' }
+    }
+    if (!asString(r.orderId) || !asString(r.keyId) || r.currency !== 'INR' || !Number.isInteger(r.amount)) {
+      return { ok: false, kind: 'rejected', message: 'The payment could not be set up safely, so nothing was charged. Please try again.' }
+    }
+    if (r.amount !== input.expectedPricePaise) {
       return {
         ok: false, kind: 'rejected',
         message: 'The payment amount did not match the price you were shown, so nothing was charged. Please reload this page and try again.',
       }
     }
-    return { ok: true, kind: 'needs_payment', razorpay: res.razorpay }
+    return { ok: true, kind: 'needs_payment', razorpay: r }
   }
   return { ok: false, kind: 'rejected', message: 'Unexpected answer from the server. Nothing was charged.' }
 }
 
 // ── Razorpay: a payment that went through but is not yet confirmed ────────────
 
+/** What our server needs to confirm a captured payment. */
 export interface PendingPayment {
   razorpayOrderId: string
   razorpayPaymentId: string
   razorpaySignature: string
 }
 
-const PENDING_KEY = 'lx:order-pending-payment'
+/** What we keep: the payment, plus whose it is and what it was for. */
+export interface PendingRecord extends PendingPayment {
+  userId: string
+  serviceSlug: string
+  lawyerId: string
+  savedAt: number
+}
+
+/** After this long the server's own webhook has certainly settled it. */
+export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+const pendingName = (userId: string) => `lx:order-pending-payment:${userId}`
+const memoryPending = new Map<string, string>()
 
 /**
  * Written the instant Razorpay reports success, BEFORE we ask our server to
  * confirm it. If the confirm call fails or the tab closes, the payment is real
  * but the order may not show yet (the server's webhook usually settles it). This
  * record lets the person retry the confirmation instead of paying again.
+ *
+ * Kept per person (a second account on the same browser never sees it) and in
+ * durable storage, so closing the tab does not lose it.
  */
-export function savePendingPayment(store: KeyValueStore | null, p: PendingPayment): void {
-  try { store?.setItem(PENDING_KEY, JSON.stringify(p)) } catch { /* best effort */ }
+export function savePendingPayment(store: KeyValueStore | null, p: PendingRecord): void {
+  const raw = JSON.stringify(p)
+  memoryPending.set(pendingName(p.userId), raw)
+  try { store?.setItem(pendingName(p.userId), raw) } catch { /* memory copy is enough */ }
 }
 
-export function loadPendingPayment(store: KeyValueStore | null): PendingPayment | null {
+function parsePending(raw: string | null | undefined, userId: string, now: number): PendingRecord | null {
+  if (!raw) return null
   try {
-    const raw = store?.getItem(PENDING_KEY)
-    if (!raw) return null
-    const v = JSON.parse(raw) as Partial<PendingPayment>
+    const v = JSON.parse(raw) as Partial<PendingRecord>
     if (typeof v.razorpayOrderId === 'string' && typeof v.razorpayPaymentId === 'string'
-      && typeof v.razorpaySignature === 'string') {
-      return { razorpayOrderId: v.razorpayOrderId, razorpayPaymentId: v.razorpayPaymentId, razorpaySignature: v.razorpaySignature }
+      && typeof v.razorpaySignature === 'string' && v.userId === userId
+      && typeof v.savedAt === 'number' && now - v.savedAt <= PENDING_TTL_MS) {
+      return {
+        razorpayOrderId: v.razorpayOrderId, razorpayPaymentId: v.razorpayPaymentId,
+        razorpaySignature: v.razorpaySignature, userId,
+        serviceSlug: typeof v.serviceSlug === 'string' ? v.serviceSlug : '',
+        lawyerId: typeof v.lawyerId === 'string' ? v.lawyerId : '',
+        savedAt: v.savedAt,
+      }
     }
   } catch { /* corrupt record: treat as none */ }
   return null
 }
 
-export function clearPendingPayment(store: KeyValueStore | null): void {
-  try { store?.removeItem(PENDING_KEY) } catch { /* nothing to clear */ }
+export function loadPendingPayment(store: KeyValueStore | null, userId: string, now = Date.now()): PendingRecord | null {
+  if (!userId) return null
+  try {
+    const rec = parsePending(store?.getItem(pendingName(userId)), userId, now)
+    if (rec) return rec
+  } catch { /* fall through to memory */ }
+  return parsePending(memoryPending.get(pendingName(userId)), userId, now)
+}
+
+export function clearPendingPayment(store: KeyValueStore | null, userId: string): void {
+  memoryPending.delete(pendingName(userId))
+  try { store?.removeItem(pendingName(userId)) } catch { /* nothing to clear */ }
+}
+
+/** Waits (ms) between automatic attempts to confirm a captured payment. */
+export const VERIFY_RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000] as const
+
+export type VerifyFailure =
+  /** Network, server error, rate limit: the payment is safe, try again shortly. */
+  | 'retry'
+  /** Signed out: sign in again, then the confirmation can be retried. */
+  | 'sign_in'
+  /** The server will not confirm it (bad signature, not found). Retrying will not help; support must look. */
+  | 'definitive'
+
+export function classifyVerifyError(err: unknown): VerifyFailure {
+  if (!isApiErrorLike(err)) return 'retry'
+  if (err.status === 401) return 'sign_in'
+  if (err.status >= 500 || err.status === 408 || err.status === 429) return 'retry'
+  return 'definitive'
 }
 
 // ── Order page: what the person may do ────────────────────────────────────────

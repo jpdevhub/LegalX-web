@@ -3,11 +3,12 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   acceptCountdown, buildTimeline, latestRevisionRequest, canApprove, canCancel, canRate, canRequestRevision,
-  classifyPlaceOrderError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise,
-  getRequestId, lawyerActions, loadPendingPayment, parseRupeesToPaise, placeOrder, queueTabFor,
+  ATTEMPT_TTL_MS, PENDING_TTL_MS, classifyPlaceOrderError, classifyVerifyError, clearPendingPayment,
+  clearRequestId, createSubmitGate, formatPaise, getRequestId, isAttemptUncertain, lawyerActions,
+  loadPendingPayment, markAttemptUncertain, requestKeyName, parseRupeesToPaise, placeOrder, queueTabFor,
   refundChoices, refundState, savePendingPayment, sortLawyers, takeHomePreviewPaise, toLoadState,
   validateDeliverable, validateOfferingPrice, validateRating,
-  type CreateResponse, type KeyValueStore, type PlaceOrderInput,
+  type CreateResponse, type KeyValueStore, type PendingRecord, type PlaceOrderInput,
 } from './orderLogic.ts'
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
@@ -200,9 +201,47 @@ describe('retry and idempotency', () => {
     assert.equal(a, b)
   })
 
+  test('a key from another person on the same browser is never reused', () => {
+    const store = memStore()
+    const a = getRequestId(store, uuid, 'affidavit-drafting', 'LU', 'coins', { userId: 'user-a' })
+    const b = getRequestId(store, uuid, 'affidavit-drafting', 'LU', 'coins', { userId: 'user-b' })
+    assert.notEqual(a, b)
+    assert.equal(a, getRequestId(store, uuid, 'affidavit-drafting', 'LU', 'coins', { userId: 'user-a' }))
+  })
+
+  test('an old unconfirmed key expires, so a deliberate new order the next day is a new order', () => {
+    const store = memStore()
+    const t0 = 1_000_000_000_000
+    const first = getRequestId(store, uuid, 'affidavit-drafting', 'LT', 'coins', { now: t0 })
+    assert.equal(getRequestId(store, uuid, 'affidavit-drafting', 'LT', 'coins', { now: t0 + ATTEMPT_TTL_MS - 1000 }), first)
+    assert.notEqual(getRequestId(store, uuid, 'affidavit-drafting', 'LT', 'coins', { now: t0 + ATTEMPT_TTL_MS + 1000 }), first)
+  })
+
+  test('an attempt that got no clear answer stays marked uncertain across reloads, and clears with the key', () => {
+    const store = memStore()
+    getRequestId(store, uuid, 'affidavit-drafting', 'LX', 'coins')
+    assert.equal(isAttemptUncertain(store, 'affidavit-drafting', 'LX', 'coins'), false)
+    markAttemptUncertain(store, 'affidavit-drafting', 'LX', 'coins')
+    assert.equal(isAttemptUncertain(store, 'affidavit-drafting', 'LX', 'coins'), true)
+    // the key itself is unchanged by the mark
+    const same = getRequestId(store, () => { throw new Error('no new key') }, 'affidavit-drafting', 'LX', 'coins')
+    assert.ok(same)
+    clearRequestId(store, 'affidavit-drafting', 'LX', 'coins')
+    assert.equal(isAttemptUncertain(store, 'affidavit-drafting', 'LX', 'coins'), false)
+  })
+
+  test('the uncertain mark also holds when storage is blocked', () => {
+    const broken: KeyValueStore = {
+      getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') },
+    }
+    getRequestId(broken, uuid, 'affidavit-drafting', 'LBLK', 'coins')
+    markAttemptUncertain(broken, 'affidavit-drafting', 'LBLK', 'coins')
+    assert.equal(isAttemptUncertain(broken, 'affidavit-drafting', 'LBLK', 'coins'), true)
+  })
+
   test('a corrupt stored key is replaced, not sent', () => {
     const store = memStore()
-    store.setItem('lx:order-attempt:affidavit-drafting:LC:coins', 'garbage')
+    store.setItem(requestKeyName('affidavit-drafting', 'LC', 'coins'), 'garbage')
     const k = getRequestId(store, uuid, 'affidavit-drafting', 'LC', 'coins')
     assert.notEqual(k, 'garbage')
   })
@@ -253,21 +292,100 @@ describe('failure wording and routing', () => {
 })
 
 describe('a captured Razorpay payment is remembered until confirmed', () => {
+  const rec = (over: Partial<PendingRecord> = {}): PendingRecord => ({
+    razorpayOrderId: 'order_1', razorpayPaymentId: 'pay_1', razorpaySignature: 'sig',
+    userId: 'user-a', serviceSlug: 'affidavit-drafting', lawyerId: 'L1', savedAt: Date.now(), ...over,
+  })
+
   test('save → load → clear', () => {
     const store = memStore()
-    assert.equal(loadPendingPayment(store), null)
-    const p = { razorpayOrderId: 'order_1', razorpayPaymentId: 'pay_1', razorpaySignature: 'sig' }
+    assert.equal(loadPendingPayment(store, 'user-a'), null)
+    const p = rec()
     savePendingPayment(store, p)
-    assert.deepEqual(loadPendingPayment(store), p)
-    clearPendingPayment(store)
-    assert.equal(loadPendingPayment(store), null)
+    assert.deepEqual(loadPendingPayment(store, 'user-a'), p)
+    clearPendingPayment(store, 'user-a')
+    assert.equal(loadPendingPayment(store, 'user-a'), null)
+  })
+  test("one person's captured payment is never offered to, or confirmed for, another", () => {
+    const store = memStore()
+    savePendingPayment(store, rec())
+    assert.equal(loadPendingPayment(store, 'user-b'), null)
+    // even if someone copies the record under the other person's key
+    store.setItem('lx:order-pending-payment:user-b', JSON.stringify(rec()))
+    assert.equal(loadPendingPayment(store, 'user-b'), null)
+  })
+  test('it survives blocked storage (kept in memory for the page)', () => {
+    const broken: KeyValueStore = {
+      getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') },
+    }
+    savePendingPayment(broken, rec({ userId: 'user-blk' }))
+    assert.equal(loadPendingPayment(broken, 'user-blk')?.razorpayPaymentId, 'pay_1')
+    clearPendingPayment(broken, 'user-blk')
+    assert.equal(loadPendingPayment(broken, 'user-blk'), null)
+  })
+  test('a record older than a week is dropped (the server webhook has settled it by then)', () => {
+    const store = memStore()
+    const t0 = 1_000_000_000_000
+    savePendingPayment(store, rec({ savedAt: t0 }))
+    assert.ok(loadPendingPayment(store, 'user-a', t0 + PENDING_TTL_MS - 1000))
+    assert.equal(loadPendingPayment(store, 'user-a', t0 + PENDING_TTL_MS + 1000), null)
   })
   test('a corrupt record is ignored', () => {
     const store = memStore()
-    store.setItem('lx:order-pending-payment', '{"razorpayOrderId":5}')
-    assert.equal(loadPendingPayment(store), null)
-    store.setItem('lx:order-pending-payment', 'not json')
-    assert.equal(loadPendingPayment(store), null)
+    store.setItem('lx:order-pending-payment:user-a', '{"razorpayOrderId":5}')
+    assert.equal(loadPendingPayment(store, 'user-a'), null)
+    store.setItem('lx:order-pending-payment:user-a', 'not json')
+    assert.equal(loadPendingPayment(store, 'user-a'), null)
+  })
+})
+
+describe('confirming a captured payment: what is worth retrying', () => {
+  test('network trouble, server errors and rate limits are retried; the payment is safe', () => {
+    assert.equal(classifyVerifyError(new Error('Failed to fetch')), 'retry')
+    for (const status of [500, 502, 503, 408, 429]) assert.equal(classifyVerifyError(new ApiErr('x', status)), 'retry')
+  })
+  test('signed out is its own case', () => {
+    assert.equal(classifyVerifyError(new ApiErr('x', 401)), 'sign_in')
+  })
+  test('a refusal from the server (bad signature, not found) is not retried forever', () => {
+    assert.equal(classifyVerifyError(new ApiErr('Invalid payment signature', 400)), 'definitive')
+    assert.equal(classifyVerifyError(new ApiErr('Order not found', 404)), 'definitive')
+  })
+})
+
+describe('what placeOrder accepts from the server', () => {
+  const ok = { paid: true, order: { id: '11111111-1111-4111-8111-111111111111', status: 'new', pricePaise: 49_900 } } as unknown as CreateResponse
+  const rzp = (over: Record<string, unknown> = {}) => ({
+    paid: false, razorpay: { orderId: 'order_x', amount: 49_900, currency: 'INR', keyId: 'rzp_test_x', ...over },
+  }) as unknown as CreateResponse
+
+  test('"paid" with no order id is not a success and is not a harmless failure either', async () => {
+    const r = await placeOrder(async () => ({ paid: true, order: {} }) as unknown as CreateResponse, baseInput())
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.equal(r.kind, 'unknown_outcome')
+    const r2 = await placeOrder(async () => ({ paid: true }) as unknown as CreateResponse, baseInput())
+    if (!r2.ok) assert.equal(r2.kind, 'unknown_outcome'); else assert.fail('must not succeed')
+  })
+  test('a normal paid answer still succeeds', async () => {
+    const r = await placeOrder(async () => ok, baseInput())
+    assert.equal(r.ok, true)
+  })
+  test('a coins request never turns into a card payment', async () => {
+    const r = await placeOrder(async () => rzp(), baseInput({ payMethod: 'coins' }))
+    assert.equal(r.ok, false)
+  })
+  test('the card payment must be in rupees and fully described', async () => {
+    for (const bad of [{ currency: 'USD' }, { keyId: '' }, { orderId: '' }, { amount: 499.5 }]) {
+      const r = await placeOrder(async () => rzp(bad), baseInput({ payMethod: 'razorpay' }))
+      assert.equal(r.ok, false, JSON.stringify(bad))
+    }
+    const good = await placeOrder(async () => rzp(), baseInput({ payMethod: 'razorpay' }))
+    assert.equal(good.ok, true)
+  })
+  test('a CSRF refusal is not reported as "wrong account"', () => {
+    const r = classifyPlaceOrderError(new ApiErr('Invalid CSRF token', 403))
+    assert.notEqual(r.kind, 'wrong_account')
+    assert.equal(classifyPlaceOrderError(new ApiErr('Only clients can place orders', 403)).kind, 'wrong_account')
   })
 })
 

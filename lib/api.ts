@@ -91,11 +91,14 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string | undefined
   readonly body: Record<string, unknown>
+  /** What the server itself said; undefined when `message` is one of apiFetch's stock lines. */
+  readonly serverMessage: string | undefined
   constructor(message: string, status: number, body: Record<string, unknown>) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.body = body
+    this.serverMessage = typeof body.error === 'string' ? body.error : undefined
     this.code = typeof body.code === 'string' ? body.code : undefined
   }
 }
@@ -1283,6 +1286,8 @@ interface CheckoutOptions {
   prefillName?: string
   /** Runs after the gateway succeeds. Verification belongs in here. */
   onPaid: (result: RazorpayResult) => Promise<void>
+  /** Close the Razorpay sheet when a payment fails, instead of leaving it open for another try. */
+  closeOnFailure?: boolean
 }
 
 /**
@@ -1303,6 +1308,11 @@ export async function openRazorpayCheckout(opts: CheckoutOptions): Promise<void>
   return new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (fn: () => void) => { if (!settled) { settled = true; fn() } }
+    // Once Razorpay says the payment succeeded, nothing else may settle this
+    // promise except our own confirmation finishing: a dismiss or a stray failure
+    // event after success would otherwise report "cancelled" while the money is
+    // already taken and the caller is still confirming it.
+    let paid = false
 
     const Ctor = (window as unknown as {
       Razorpay: new (o: unknown) => { open: () => void; on: (e: string, cb: (r: unknown) => void) => void }
@@ -1319,18 +1329,25 @@ export async function openRazorpayCheckout(opts: CheckoutOptions): Promise<void>
       prefill: opts.prefillName ? { name: opts.prefillName } : undefined,
       theme: { color: '#C9A227' },
       handler: (r: RazorpayResult) => {
+        paid = true
         void opts.onPaid(r)
           .then(() => finish(resolve))
           .catch(err => finish(() => reject(err)))
       },
       modal: {
-        ondismiss: () => finish(() => reject(new CheckoutCancelled())),
+        ondismiss: () => { if (!paid) finish(() => reject(new CheckoutCancelled())) },
       },
     })
 
     // The event the three call sites were all missing.
     rzp.on('payment.failed', (res: unknown) => {
+      if (paid) return
       const reason = (res as { error?: { description?: string; reason?: string } })?.error
+      // Razorpay leaves its sheet open after a failure so the person can try
+      // another method inside it. A caller that wants the screen and the sheet to
+      // agree (the order checkout) asks for it to be closed, so a later success
+      // cannot arrive after the caller has already moved on.
+      if (opts.closeOnFailure) { try { (rzp as unknown as { close?: () => void }).close?.() } catch { /* already closed */ } }
       finish(() => reject(new Error(
         reason?.description || 'That payment did not go through. Try another method.',
       )))

@@ -10,13 +10,16 @@ import {
 } from '@/lib/api'
 import {
   apiGetConfig, apiGetServiceLawyers, apiPostOrder, apiVerifyOrderPayment,
-  newRequestId, safeSessionStore, type ServiceLawyer,
+  newRequestId, safeLocalStore, type ServiceLawyer,
 } from '@/lib/orders'
 import {
-  clearPendingPayment, clearRequestId, createSubmitGate, formatPaise, getRequestId,
-  loadPendingPayment, placeOrder, savePendingPayment, toLoadState,
-  type LoadState, type PayMethod, type PendingPayment,
+  classifyVerifyError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise, getRequestId,
+  isAttemptUncertain, loadPendingPayment, markAttemptUncertain, placeOrder, savePendingPayment, toLoadState,
+  VERIFY_RETRY_DELAYS_MS,
+  type LoadState, type PayMethod, type PendingRecord, type VerifyFailure,
 } from '@/lib/orderLogic'
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
 /**
  * Order + pay.
@@ -30,6 +33,9 @@ import {
  *    getRequestId), so a slow or repeated request cannot create a second order.
  *  - The pay button is locked by a synchronous latch, not just React state, so a
  *    double-click cannot fire twice.
+ *  - After an answer we could not read, the screen stays on that same order
+ *    (same key, same payment method, same notes) — never a different way to pay —
+ *    until it is confirmed or the person checks My orders.
  *  - A Razorpay payment is recorded the moment it is captured. If confirming it
  *    with our server then fails, the screen locks on "payment received —
  *    confirming" and offers only a retry of the confirmation; it never offers to
@@ -55,10 +61,18 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   const [needsTopUp, setNeedsTopUp] = useState(false)
   const [uncertain, setUncertain] = useState(false)
   const [signedOut, setSignedOut] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  // Held for a moment after the price changes, so a double-click that began on
+  // the old price cannot land on the new "Confirm" button before it is read.
+  const [priceLocked, setPriceLocked] = useState(false)
+
+  // Whose attempt this is (keys and captured payments are kept per person).
+  const [userId, setUserId] = useState<string | null>(null)
 
   // A captured Razorpay payment that our server has not confirmed yet.
-  const [pending, setPending] = useState<PendingPayment | null>(null)
+  const [pending, setPending] = useState<PendingRecord | null>(null)
   const [confirmError, setConfirmError] = useState<string | null>(null)
+  const [confirmKind, setConfirmKind] = useState<VerifyFailure | null>(null)
 
   const gate = useRef(createSubmitGate())
   const mounted = useRef(true)
@@ -67,22 +81,53 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   const description = `${doc.title} — ${lawyerState.status === 'ok' && lawyerState.data ? lawyerState.data.name : 'your lawyer'}`
 
   // ── A payment that was captured but not yet confirmed with our server ───────
-  const confirmPending = useCallback(async (p: PendingPayment) => {
+  // Tries again by itself a few times (a slow server or a flaky connection is the
+  // usual reason), but only for failures that are worth retrying.
+  const confirmCaptured = useCallback(async (rec: PendingRecord): Promise<string> => {
+    for (let i = 0; ; i++) {
+      try {
+        return (await apiVerifyOrderPayment(rec)).order.id
+      } catch (err) {
+        if (classifyVerifyError(err) !== 'retry' || i >= VERIFY_RETRY_DELAYS_MS.length || !mounted.current) throw err
+        await sleep(VERIFY_RETRY_DELAYS_MS[i])
+        if (!mounted.current) throw err
+      }
+    }
+  }, [])
+
+  const finishConfirmed = useCallback((rec: PendingRecord, orderId: string) => {
+    router.replace(`/orders/${orderId}?placed=1`)
+    // Cleared only now that the order is known, and after the move has started.
+    clearPendingPayment(safeLocalStore(), rec.userId)
+    clearRequestId(safeLocalStore(), doc.slug, lawyerId, 'razorpay', { userId: rec.userId })
+  }, [doc.slug, lawyerId, router])
+
+  const explainConfirmError = (err: unknown) => {
+    const kind = classifyVerifyError(err)
+    setConfirmKind(kind)
+    setConfirmError(
+      kind === 'definitive'
+        ? `Our server could not match this payment to an order (${(err as Error)?.message || 'no reason given'}). Your money is safe. Please open a support ticket from your account and quote the payment reference below.`
+        : kind === 'sign_in'
+          ? 'You were signed out. Please sign in again; we will then confirm your payment.'
+          : 'We could not confirm the payment yet. It is safe — try again in a moment, or check My orders.',
+    )
+  }
+
+  const confirmPending = useCallback(async (rec: PendingRecord) => {
     if (!gate.current.tryEnter()) return
     setBusy(true)
     setConfirmError(null)
+    setConfirmKind(null)
     try {
-      const res = await apiVerifyOrderPayment(p)
-      clearPendingPayment(safeSessionStore())
-      clearRequestId(safeSessionStore(), doc.slug, lawyerId, 'razorpay')
-      router.replace(`/orders/${res.order.id}?placed=1`)
+      finishConfirmed(rec, await confirmCaptured(rec))
     } catch (err) {
-      setConfirmError((err as Error)?.message || 'We could not confirm the payment yet.')
+      if (mounted.current) explainConfirmError(err)
     } finally {
       gate.current.leave()
       if (mounted.current) setBusy(false)
     }
-  }, [doc.slug, lawyerId, router])
+  }, [confirmCaptured, finishConfirmed])
 
   // ── Load: who, which lawyer at what price, what the wallet holds ───────────
   // `attempt` re-runs the whole read. The first run starts from the initial
@@ -100,11 +145,19 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
         return
       }
       if (me.role !== 'client') { router.replace('/'); return }
+      setUserId(me.id)
 
       // A payment from an earlier visit that was never confirmed: lock the form
       // on it and try to confirm, rather than let the person pay a second time.
-      const unconfirmed = loadPendingPayment(safeSessionStore())
+      const unconfirmed = loadPendingPayment(safeLocalStore(), me.id)
       if (unconfirmed) { setPending(unconfirmed); void confirmPending(unconfirmed) }
+
+      // An order by coins whose answer was lost: stay on that same order.
+      if (isAttemptUncertain(safeLocalStore(), doc.slug, lawyerId, 'coins', { userId: me.id })) {
+        setPayMethod('coins')
+        setUncertain(true)
+        setError('Your last attempt to place this order did not get a clear answer, so it may already exist.')
+      }
 
       const [lawyers, w] = await Promise.all([
         toLoadState(async () => {
@@ -124,21 +177,22 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
   // ── Pay ─────────────────────────────────────────────────────────────────────
   async function handlePay() {
-    if (shownPricePaise === null) return
+    if (shownPricePaise === null || userId === null || priceLocked) return
     if (!gate.current.tryEnter()) return // a second click in the same tick is refused here
     setBusy(true)
     setError(null)
+    setNotice(null)
     setNeedsTopUp(false)
-    setUncertain(false)
     setSignedOut(false)
 
-    const store = safeSessionStore()
+    const store = safeLocalStore()
+    const scope = { userId }
     const expected = shownPricePaise
     let navigating = false
     let captured = false
 
     try {
-      const clientRequestId = getRequestId(store, newRequestId, doc.slug, lawyerId, payMethod)
+      const clientRequestId = getRequestId(store, newRequestId, doc.slug, lawyerId, payMethod, scope)
       const result = await placeOrder(apiPostOrder, {
         serviceSlug: doc.slug, lawyerId, payMethod, customerNotes: notes,
         expectedPricePaise: expected, clientRequestId,
@@ -150,18 +204,26 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
             // Show the new figure and make the person decide again. Nothing was charged.
             setPriceChange({ from: expected, to: result.pricePaise })
             setShownPricePaise(result.pricePaise)
+            setPriceLocked(true)
+            setTimeout(() => { if (mounted.current) setPriceLocked(false) }, 1500)
             return
           case 'insufficient_funds': setNeedsTopUp(true); setError(result.message); return
           case 'not_signed_in': setSignedOut(true); setError(result.message); return
-          case 'unknown_outcome': setUncertain(true); setError(result.message); return
+          case 'unknown_outcome':
+            // The order may exist. For coins, pin the screen to this exact order.
+            if (payMethod === 'coins') markAttemptUncertain(store, doc.slug, lawyerId, 'coins', scope)
+            setUncertain(payMethod === 'coins')
+            setError(result.message)
+            return
           default: setError(result.message); return
         }
       }
 
       if (result.kind === 'paid') {
-        clearRequestId(store, doc.slug, lawyerId, 'coins')
         navigating = true
-        router.push(`/orders/${result.order.id}?placed=1`)
+        // replace, not push: Back must not return to a page that can order again.
+        router.replace(`/orders/${result.order.id}?placed=1`)
+        clearRequestId(store, doc.slug, lawyerId, 'coins', scope)
         return
       }
 
@@ -172,29 +234,33 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
         amount: result.razorpay.amount,
         currency: result.razorpay.currency,
         description,
+        closeOnFailure: true,
         onPaid: async resp => {
           captured = true
-          const record: PendingPayment = {
+          const record: PendingRecord = {
             razorpayOrderId: resp.razorpay_order_id,
             razorpayPaymentId: resp.razorpay_payment_id,
             razorpaySignature: resp.razorpay_signature,
+            userId, serviceSlug: doc.slug, lawyerId, savedAt: Date.now(),
           }
           // Written BEFORE asking our server, so a failed call or a closed tab
           // can never leave a paid order with no way to confirm it.
           savePendingPayment(store, record)
           if (mounted.current) setPending(record)
-          const res = await apiVerifyOrderPayment(record)
-          clearPendingPayment(store)
-          clearRequestId(store, doc.slug, lawyerId, 'razorpay')
+          const orderId = await confirmCaptured(record)
           navigating = true
-          router.push(`/orders/${res.order.id}?placed=1`)
+          finishConfirmed(record, orderId)
         },
       })
     } catch (err) {
       if (captured) {
         // Money has moved; only our confirmation failed. Lock on the confirming panel.
-        setConfirmError((err as Error)?.message || 'We could not confirm the payment yet.')
-      } else if (!(err instanceof CheckoutCancelled)) {
+        explainConfirmError(err)
+      } else if (err instanceof CheckoutCancelled) {
+        if (payMethod === 'razorpay') {
+          setNotice('The payment window was closed. If you approved the payment in your UPI or banking app, please check My orders before paying again.')
+        }
+      } else {
         // The gateway's own reason (declined card etc.), or a loader failure.
         setError((err as Error)?.message || 'The payment did not go through.')
       }
@@ -211,14 +277,17 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   const shortOfCoins = payMethod === 'coins' && walletPaise !== null && shownPricePaise !== null && walletPaise < shownPricePaise
   const priceLabel = shownPricePaise !== null ? formatPaise(shownPricePaise) : '—'
   const ready = lawyerState.status === 'ok' && lawyer !== null && shownPricePaise !== null && pending === null
+  // After an unclear answer the form is pinned to that same order.
+  const locked = busy || uncertain
 
   const payLabel = useMemo(() => {
     if (busy) return 'Working…'
     const how = payMethod === 'coins' ? 'with LX coins' : 'with Razorpay'
+    if (uncertain) return `Check again: place this same order (${priceLabel}) ${how}`
     return priceChange
       ? `Confirm ${priceLabel} and pay ${how}`
       : `Pay ${priceLabel} ${how}`
-  }, [busy, payMethod, priceChange, priceLabel])
+  }, [busy, uncertain, payMethod, priceChange, priceLabel])
 
   return (
     <div className="bg-white dark:bg-[#0d0d0d] min-h-screen">
@@ -247,17 +316,25 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
               Please do not pay again. Confirmation usually takes a few seconds, and your order will also appear in My orders on its own.
             </p>
             {confirmError && <p className="text-body-sm text-red-600 dark:text-red-400 mb-3">{confirmError}</p>}
+            <p className="text-[12px] text-muted mb-3">Payment reference: {pending.razorpayPaymentId}</p>
             <div className="flex flex-wrap gap-3">
+              {confirmKind === 'sign_in' && (
+                <Link
+                  href={`/login?redirect_to=${encodeURIComponent(`/checkout/${doc.slug}?lawyer=${lawyerId}`)}`}
+                  className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-5 py-2.5 rounded-md text-body-sm"
+                >
+                  Sign in
+                </Link>
+              )}
               <button
                 onClick={() => void confirmPending(pending)}
-                disabled={busy}
+                disabled={busy || confirmKind === 'definitive'}
                 className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-5 py-2.5 rounded-md hover:bg-primary-hover disabled:opacity-60 disabled:cursor-not-allowed text-body-sm"
               >
                 {busy ? 'Confirming…' : 'Try confirming again'}
               </button>
               <Link
                 href="/orders"
-                onClick={() => clearPendingPayment(safeSessionStore())}
                 className="inline-flex items-center gap-2 border border-hairline dark:border-white/20 text-ink dark:text-white font-semibold px-5 py-2.5 rounded-md text-body-sm"
               >
                 Go to My orders
@@ -311,7 +388,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   onChange={e => setNotes(e.target.value)}
                   maxLength={2000}
                   rows={6}
-                  disabled={busy}
+                  disabled={locked}
                   className="w-full px-4 py-3 text-body-sm text-ink dark:text-white border border-hairline dark:border-white/15 rounded-md bg-white dark:bg-white/5 placeholder:text-muted focus:outline-none focus:border-primary transition-colors"
                   placeholder="For example: names of the parties, the date, the address, what the document is for…"
                   aria-label="Notes for your lawyer"
@@ -323,7 +400,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 <legend className="text-display-md text-ink dark:text-white mb-3">How would you like to pay?</legend>
                 <div className="space-y-3">
                   <label className={`flex gap-3 p-4 rounded-xl border cursor-pointer ${payMethod === 'coins' ? 'border-primary bg-primary/5' : 'border-hairline dark:border-white/15'}`}>
-                    <input type="radio" name="pay" checked={payMethod === 'coins'} onChange={() => setPayMethod('coins')} disabled={busy} className="mt-1" />
+                    <input type="radio" name="pay" checked={payMethod === 'coins'} onChange={() => setPayMethod('coins')} disabled={locked} className="mt-1" />
                     <span className="flex-1">
                       <span className="block font-semibold text-ink dark:text-white">LX coins</span>
                       <span className="block text-body-sm text-body-text dark:text-slate-400">
@@ -338,7 +415,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                     </span>
                   </label>
                   <label className={`flex gap-3 p-4 rounded-xl border cursor-pointer ${payMethod === 'razorpay' ? 'border-primary bg-primary/5' : 'border-hairline dark:border-white/15'}`}>
-                    <input type="radio" name="pay" checked={payMethod === 'razorpay'} onChange={() => setPayMethod('razorpay')} disabled={busy} className="mt-1" />
+                    <input type="radio" name="pay" checked={payMethod === 'razorpay'} onChange={() => setPayMethod('razorpay')} disabled={locked} className="mt-1" />
                     <span className="flex-1">
                       <span className="block font-semibold text-ink dark:text-white">UPI, card or netbanking</span>
                       <span className="block text-body-sm text-body-text dark:text-slate-400">Pay securely through Razorpay.</span>
@@ -354,6 +431,10 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 )}
               </fieldset>
 
+              {notice && (
+                <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 text-body-sm text-ink dark:text-white">{notice}</div>
+              )}
+
               {error && (
                 <div role="alert" className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4">
                   <p className="text-body-sm text-red-700 dark:text-red-300">{error}</p>
@@ -364,7 +445,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   )}
                   {uncertain && (
                     <p className="text-body-sm text-red-700 dark:text-red-300 mt-2">
-                      <Link href="/orders" className="underline font-semibold">Check My orders</Link> to see whether it went through. Pressing the button again is safe: it is the same order, never a second one.
+                      <Link href="/orders" className="underline font-semibold">Check My orders</Link> to see whether it went through. The details above are locked to this order. Pressing the button again is safe: it is the same order, never a second one, and it cannot be paid a different way until it is settled.
                     </p>
                   )}
                   {signedOut && (
@@ -378,7 +459,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
               <div>
                 <button
                   onClick={() => void handlePay()}
-                  disabled={busy}
+                  disabled={busy || priceLocked}
                   aria-busy={busy}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-primary hover:bg-primary-hover text-white font-semibold px-8 py-3.5 rounded-lg transition-colors text-body-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >

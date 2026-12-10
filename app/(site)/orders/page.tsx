@@ -4,8 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { apiGetMe } from '@/lib/api'
-import { apiListOrders, type OrderSummary } from '@/lib/orders'
-import { acceptCountdown, formatPaise, toLoadState, type LoadState } from '@/lib/orderLogic'
+import { apiListOrders, safeLocalStore, type OrderSummary } from '@/lib/orders'
+import { acceptCountdown, formatPaise, loadPendingPayment, toLoadState, type LoadState, type PendingRecord } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
 
 /**
@@ -20,6 +20,8 @@ export default function OrdersPage() {
   const router = useRouter()
   const [state, setState] = useState<LoadState<OrderSummary[]>>({ status: 'loading' })
   const [now, setNow] = useState(() => Date.now())
+  // A payment that was taken but never confirmed on the checkout page.
+  const [pendingPay, setPendingPay] = useState<PendingRecord | null>(null)
 
   // Starts from the initial 'loading' state; "Try again" flips back to loading
   // and bumps `attempt`, which re-runs this read.
@@ -32,6 +34,7 @@ export default function OrdersPage() {
       const me = await apiGetMe()
       if (cancelled) return
       if (!me) { router.replace('/login?redirect_to=/orders'); return }
+      setPendingPay(loadPendingPayment(safeLocalStore(), me.id))
       const next = await toLoadState(() => apiListOrders())
       if (!cancelled) setState(next)
     })()
@@ -54,6 +57,18 @@ export default function OrdersPage() {
           </div>
           <Link href="/documents" className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-5 py-2.5 rounded-md hover:bg-primary-hover transition-colors text-body-sm">Order a document</Link>
         </div>
+
+        {pendingPay && (
+          <div role="alert" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-5">
+            <p className="font-semibold text-ink dark:text-white mb-1">A payment you made is still being confirmed.</p>
+            <p className="text-body-sm text-body-text dark:text-slate-300 mb-3">
+              Please do not pay again. Open the checkout page to finish confirming it (reference {pendingPay.razorpayPaymentId}).
+            </p>
+            {pendingPay.serviceSlug && pendingPay.lawyerId && (
+              <Link href={`/checkout/${pendingPay.serviceSlug}?lawyer=${pendingPay.lawyerId}`} className="inline-block bg-primary text-white font-semibold px-5 py-2.5 rounded-md text-body-sm">Finish confirming</Link>
+            )}
+          </div>
+        )}
 
         {state.status === 'loading' && (
           <div className="space-y-3" aria-busy="true" aria-label="Loading your orders">

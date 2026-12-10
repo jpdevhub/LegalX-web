@@ -55,6 +55,14 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
     if (!opts.silent) setState({ status: 'loading' })
     const detail = await toLoadState(() => apiGetOrder(orderId))
     if (!mounted.current) return
+    if (detail.status === 'error' && opts.silent) {
+      // A refresh after an action failed to load. Keep what the person was
+      // looking at (and any success message) rather than replacing it with an
+      // error page, and say that the view may be stale.
+      setState(prev => prev.status === 'ok' ? prev : detail)
+      setActionError(prev => prev ?? 'We could not refresh this page, so it may be out of date. Reload it to see the latest.')
+      return
+    }
     setState(detail)
     if (detail.status === 'ok') {
       const s = detail.data.order.status
@@ -66,6 +74,10 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
         setFiles(null)
       }
       setStars(prev => prev || detail.data.order.rating || 0)
+      // Start the comment box from what was saved, so changing only the stars
+      // does not quietly wipe the comment.
+      setComment(prev => prev || detail.data.order.ratingComment || '')
+      if (s !== 'delivered') setRevisionNote('')
     }
   }, [orderId])
 
@@ -121,7 +133,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
               : `${state.message} Your order is safe; this is a problem showing it. Please do not order again.`}
           </p>
           <div className="flex justify-center gap-3">
-            {!notFound && <button onClick={() => void load()} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover text-body-sm">Try again</button>}
+            {(!notFound || justPlaced) && <button onClick={() => void load()} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover text-body-sm">Try again</button>}
             <Link href="/orders" className="border border-hairline dark:border-white/20 text-ink dark:text-white font-semibold px-6 py-2.5 rounded-md text-body-sm">My orders</Link>
           </div>
         </div>
@@ -136,10 +148,13 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   const choices = refundChoices(order)
   const left = revisionsLeft(order)
   const busy = acting !== null
+  // Approving closes the order, so it is offered only once the person can
+  // actually see that there is a file to approve.
+  const filesReady = files?.status === 'ok' && files.data.length > 0
 
   return (
     <Shell>
-      {justPlaced && (
+      {justPlaced && order.status === 'new' && (
         <div role="status" className="mb-6 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-4 text-body-sm text-emerald-800 dark:text-emerald-300">
           <strong>Your order has been placed.</strong> {order.counterpartyName ?? 'Your lawyer'} has been notified and will accept it shortly.
         </div>
@@ -160,7 +175,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
         <dl className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-5 text-body-sm">
           <div><dt className="text-label-caps text-muted">Lawyer</dt><dd className="text-ink dark:text-white font-medium">{order.counterpartyName ?? '—'}</dd></div>
           <div><dt className="text-label-caps text-muted">Price paid</dt><dd className="text-ink dark:text-white font-medium">{order.pricePaise != null ? formatPaise(order.pricePaise) : '—'}</dd></div>
-          <div><dt className="text-label-caps text-muted">Paid with</dt><dd className="text-ink dark:text-white font-medium">{order.payMethod === 'coins' ? 'LX coins' : 'UPI / card / netbanking'}</dd></div>
+          <div><dt className="text-label-caps text-muted">Paid with</dt><dd className="text-ink dark:text-white font-medium">{order.payMethod === 'coins' ? 'LX coins' : order.payMethod === 'razorpay' ? 'UPI / card / netbanking' : '—'}</dd></div>
         </dl>
       </div>
 
@@ -202,9 +217,11 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
                 <button
                   onClick={() => void run('cancel', async () => {
                     const r = await apiCancelOrder(order.id, choices.includes(refundMethod) ? refundMethod : DEFAULT_REFUND_METHOD)
-                    setNotice(r.refund.ok
-                      ? `Order cancelled. ${formatPaise(r.refund.amountPaise)} is being returned to ${r.refund.method === 'razorpay' ? 'your original payment method' : 'your LX coins'}.`
-                      : `Order cancelled. ${r.refund.message}`)
+                    setNotice(!r.refund
+                      ? 'Order cancelled. Your refund status will appear below.'
+                      : r.refund.ok
+                        ? `Order cancelled. ${formatPaise(r.refund.amountPaise)} is being returned to ${r.refund.method === 'razorpay' ? 'your original payment method' : 'your LX coins'}.`
+                        : `Order cancelled. ${r.refund.message}`)
                   })}
                   disabled={busy}
                   className="bg-red-600 text-white font-semibold px-5 py-2.5 rounded-md text-body-sm disabled:opacity-60 inline-flex items-center gap-2"
@@ -344,10 +361,19 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
             <div className="rounded-lg bg-surface-soft dark:bg-white/5 p-4">
               <p className="font-semibold text-ink dark:text-white mb-1">Approve</p>
               <p className="text-[12px] text-muted mb-3">Tell your lawyer you are satisfied. This closes the order — you cannot request revisions afterwards.</p>
-              {canApprove(order) && confirm !== 'approve' && (
+              {canApprove(order) && !filesReady && (
+                <p className="text-body-sm text-body-text dark:text-slate-400">
+                  {files?.status === 'error'
+                    ? 'Approving is available once your document has loaded above — use “Try again” there.'
+                    : files?.status === 'ok'
+                      ? 'No file is attached to this delivery yet, so there is nothing to approve. Please contact support.'
+                      : 'Your document is loading — you can approve once you can see it above.'}
+                </p>
+              )}
+              {canApprove(order) && filesReady && confirm !== 'approve' && (
                 <button onClick={() => setConfirm('approve')} disabled={busy} className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60">Approve the document</button>
               )}
-              {confirm === 'approve' && (
+              {confirm === 'approve' && filesReady && (
                 <div className="text-body-sm">
                   <p className="mb-2 text-body-text dark:text-slate-300">Approve and close this order?</p>
                   <div className="flex gap-2">
