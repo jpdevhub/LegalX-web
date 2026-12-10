@@ -74,6 +74,45 @@ async function ensureCsrfToken(): Promise<string | undefined> {
 
 type FetchOptions = RequestInit & { skipCredentials?: boolean; skipCsrf?: boolean }
 
+/**
+ * A non-2xx answer from the backend.
+ *
+ * Still an `Error` with the same friendly `message` every caller already reads,
+ * so nothing that catches `err.message` changes. It additionally carries what a
+ * money flow has to branch on: the HTTP status, the backend's machine `code`
+ * (PRICE_CHANGED, INSUFFICIENT_FUNDS …) and the rest of the JSON body (the new
+ * price rides along on PRICE_CHANGED).
+ *
+ * The distinction that matters most is what it is NOT: a network failure never
+ * becomes an ApiError. "The server answered no" and "we never heard back" are
+ * different facts, and only the second may have moved money.
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string | undefined
+  readonly body: Record<string, unknown>
+  /** What the server itself said; undefined when `message` is one of apiFetch's stock lines. */
+  readonly serverMessage: string | undefined
+  constructor(message: string, status: number, body: Record<string, unknown>) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.body = body
+    this.serverMessage = typeof body.error === 'string' ? body.error : undefined
+    this.code = typeof body.code === 'string' ? body.code : undefined
+  }
+}
+
+/**
+ * The CSRF header for a request that bypasses apiFetch (multipart uploads).
+ * Fetches a token when the cookie is not there yet, exactly as apiFetch does, so
+ * an upload never goes out without one.
+ */
+export async function apiCsrfHeaders(): Promise<Record<string, string>> {
+  const token = await ensureCsrfToken()
+  return token ? { [CSRF_HEADER_NAME]: token } : {}
+}
+
 // One shared refresh across concurrent 401s. A page that fires five requests
 // at once must not trigger five refreshes — Supabase rotates refresh tokens,
 // so the later calls would present an already-spent token and log the user out.
@@ -204,9 +243,9 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
   }
 
   if (!res.ok) {
-    let body: { error?: string } = {}
+    let body: Record<string, unknown> & { error?: string } = {}
     try { body = await res.json() } catch { /* ignore */ }
-    const serverMsg = body.error
+    const serverMsg = typeof body.error === 'string' ? body.error : undefined
 
     // Map common status codes to user-friendly messages
     const friendlyMessages: Record<number, string> = {
@@ -221,7 +260,11 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
       503: 'Service temporarily unavailable. Please try again.',
     }
 
-    throw new Error(friendlyMessages[res.status] ?? serverMsg ?? `Request failed (${res.status})`)
+    throw new ApiError(
+      friendlyMessages[res.status] ?? serverMsg ?? `Request failed (${res.status})`,
+      res.status,
+      body,
+    )
   }
 
   return res.json()
@@ -1243,6 +1286,8 @@ interface CheckoutOptions {
   prefillName?: string
   /** Runs after the gateway succeeds. Verification belongs in here. */
   onPaid: (result: RazorpayResult) => Promise<void>
+  /** Close the Razorpay sheet when a payment fails, instead of leaving it open for another try. */
+  closeOnFailure?: boolean
 }
 
 /**
@@ -1263,6 +1308,11 @@ export async function openRazorpayCheckout(opts: CheckoutOptions): Promise<void>
   return new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (fn: () => void) => { if (!settled) { settled = true; fn() } }
+    // Once Razorpay says the payment succeeded, nothing else may settle this
+    // promise except our own confirmation finishing: a dismiss or a stray failure
+    // event after success would otherwise report "cancelled" while the money is
+    // already taken and the caller is still confirming it.
+    let paid = false
 
     const Ctor = (window as unknown as {
       Razorpay: new (o: unknown) => { open: () => void; on: (e: string, cb: (r: unknown) => void) => void }
@@ -1279,18 +1329,25 @@ export async function openRazorpayCheckout(opts: CheckoutOptions): Promise<void>
       prefill: opts.prefillName ? { name: opts.prefillName } : undefined,
       theme: { color: '#C9A227' },
       handler: (r: RazorpayResult) => {
+        paid = true
         void opts.onPaid(r)
           .then(() => finish(resolve))
           .catch(err => finish(() => reject(err)))
       },
       modal: {
-        ondismiss: () => finish(() => reject(new CheckoutCancelled())),
+        ondismiss: () => { if (!paid) finish(() => reject(new CheckoutCancelled())) },
       },
     })
 
     // The event the three call sites were all missing.
     rzp.on('payment.failed', (res: unknown) => {
+      if (paid) return
       const reason = (res as { error?: { description?: string; reason?: string } })?.error
+      // Razorpay leaves its sheet open after a failure so the person can try
+      // another method inside it. A caller that wants the screen and the sheet to
+      // agree (the order checkout) asks for it to be closed, so a later success
+      // cannot arrive after the caller has already moved on.
+      if (opts.closeOnFailure) { try { (rzp as unknown as { close?: () => void }).close?.() } catch { /* already closed */ } }
       finish(() => reject(new Error(
         reason?.description || 'That payment did not go through. Try another method.',
       )))
@@ -1349,11 +1406,6 @@ export async function apiUploadChatAttachment(
   consultationId: string,
   file: File
 ): Promise<{ path: string; name: string; size: number }> {
-  const csrfToken = document.cookie
-    .split('; ')
-    .find(r => r.startsWith(`${CSRF_COOKIE_NAME}=`))
-    ?.split('=')[1]
-
   const formData = new FormData()
   formData.append('file', file)
 
@@ -1362,7 +1414,8 @@ export async function apiUploadChatAttachment(
     {
       method: 'POST',
       credentials: 'include',
-      headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+      // Same token source as apiFetch: decoded, and fetched if the cookie is absent.
+      headers: await apiCsrfHeaders(),
       body: formData, // multipart — the browser sets the boundary
     }
   )
@@ -1515,20 +1568,16 @@ export async function apiUploadLawyerDoc(
   file: File,
   docType: 'profile_photo' | 'enrolment_cert' | 'bar_id_front' | 'bar_id_back' | 'govt_id'
 ): Promise<{ path: string }> {
-  // Use the same cookie name as the backend sets: 'csrf_token'
-  const csrfToken = document.cookie
-    .split('; ')
-    .find(r => r.startsWith(`${CSRF_COOKIE_NAME}=`))
-    ?.split('=')[1]
-
   const formData = new FormData()
   formData.append('file', file)
 
   const res = await fetch(`/api/upload/lawyer-doc?docType=${docType}`, {
     method: 'POST',
     credentials: 'include',
-    // x-csrf-token header is checked by validateCsrf before multer runs
-    headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+    // x-csrf-token is checked by validateCsrf before multer runs. Taken from the
+    // same place apiFetch takes it (decoded; fetched if the cookie is absent), so
+    // this upload can never go out without one.
+    headers: await apiCsrfHeaders(),
     body: formData, // multipart — do NOT set Content-Type, browser sets boundary
   })
   if (!res.ok) {

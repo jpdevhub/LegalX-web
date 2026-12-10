@@ -82,6 +82,14 @@ const shortsRedirects = [
 
 const nextConfig: NextConfig = {
   turbopack: {},
+  experimental: {
+    // proxy.ts runs on every /api request, so Next buffers each request body and
+    // cuts it off at 10 MB by default — which broke document deliveries: a
+    // 15 MB PDF (the allowed maximum) failed with "Request body exceeded 10MB".
+    // 16 MB leaves room for the multipart envelope around a 15 MB file. The
+    // backend still enforces the real limit (deliverable_max_mb).
+    proxyClientMaxBodySize: '16mb',
+  },
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }]
   },

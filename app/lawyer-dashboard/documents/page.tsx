@@ -1,169 +1,138 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
-import { apiGetPortalDocuments, apiMarkDocumentComplete, type PortalDocument, type DocServiceType, type DocStatus } from '@/lib/api'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
+import { apiListOrders, type OrderSummary } from '@/lib/orders'
+import { acceptCountdown, formatPaise, queueTabFor, toLoadState, type LoadState, type QueueTab } from '@/lib/orderLogic'
+import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
 
-const SERVICE_TABS: { key: DocServiceType; label: string }[] = [
-  { key: 'drafting',     label: 'Drafting' },
-  { key: 'verification', label: 'Verification' },
+/**
+ * The lawyer's document-order queue.
+ *
+ * Reads GET /api/orders, which for a lawyer returns only orders assigned to
+ * them — one lawyer can never see another's. This replaces the old applications
+ * list, which showed every application to every lawyer and had a placeholder
+ * upload button that did nothing.
+ */
+
+const TABS: { key: QueueTab; label: string; empty: string }[] = [
+  { key: 'new',       label: 'New requests', empty: 'No new orders waiting for you.' },
+  { key: 'active',    label: 'In progress',  empty: 'No orders in progress.' },
+  { key: 'delivered', label: 'Delivered',    empty: 'Nothing is waiting for a client to review.' },
+  { key: 'closed',    label: 'Closed',       empty: 'No completed or cancelled orders yet.' },
 ]
 
-const DRAFT_SUB: { key: DocStatus; label: string }[] = [
-  { key: 'new',               label: 'New Requests' },
-  { key: 'in_progress',       label: 'In Progress' },
-  { key: 'revision_requested',label: 'Revision' },
-  { key: 'delivered',         label: 'Delivered' },
-]
+export default function DocumentOrdersPage() {
+  const [state, setState] = useState<LoadState<OrderSummary[]>>({ status: 'loading' })
+  const [tab, setTab] = useState<QueueTab>('new')
+  const [now, setNow] = useState(() => Date.now())
 
-const STATUS_STYLE: Record<string, string> = {
-  new:                'bg-blue-500/15 text-blue-300',
-  in_progress:        'bg-amber-500/15 text-amber-300',
-  revision_requested: 'bg-orange-500/15 text-orange-300',
-  delivered:          'bg-emerald-500/15 text-emerald-300',
-  completed:          'bg-slate-500/15 text-slate-400',
-}
+  // `attempt` re-runs the read: "Try again" (after showing the skeleton) and
+  // coming back to the tab (silently, so the list does not flash).
+  const [attempt, setAttempt] = useState(0)
+  const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
-function DocCard({ doc, onComplete }: { doc: PortalDocument; onComplete: (id: string) => void }) {
-  const [uploading, setUploading] = useState(false)
-  const [completing, setCompleting] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const next = await toLoadState(() => apiListOrders())
+      if (!cancelled) setState(next)
+    })()
+    return () => { cancelled = true }
+  }, [attempt])
 
-  async function handleComplete() {
-    setCompleting(true)
-    try { await onComplete(doc.id) } finally { setCompleting(false) }
-  }
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [])
 
-  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setUploading(true)
-    try {
-      // Stub — replace with real upload when endpoint ready
-      await new Promise(r => setTimeout(r, 1200))
-      alert('Deliverable uploaded. Mark as complete to notify the client.')
-    } finally {
-      setUploading(false)
-      e.target.value = ''
-    }
-  }
+  // Coming back to the tab is when new orders are most likely to have arrived.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') setAttempt(a => a + 1) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
 
-  const overRevision = doc.revisionCount >= 3
+  const counts = useMemo(() => {
+    const c: Record<QueueTab, number> = { new: 0, active: 0, delivered: 0, closed: 0 }
+    if (state.status === 'ok') for (const o of state.data) c[queueTabFor(o.status)]++
+    return c
+  }, [state])
 
-  return (
-    <div className="bg-[#0E1220] border border-white/8 rounded-xl p-4 hover:border-white/15 transition-colors">
-      <div className="flex items-start justify-between gap-3 mb-3">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <p className="text-white font-medium text-sm">{doc.documentType}</p>
-            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full capitalize ${STATUS_STYLE[doc.status] ?? 'bg-slate-500/15 text-slate-400'}`}>
-              {doc.status.replace('_', ' ')}
-            </span>
-            {overRevision && (
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30">
-                {doc.revisionCount} revisions
-              </span>
-            )}
-          </div>
-          <p className="text-slate-500 text-xs mt-1">
-            {doc.clientName} • {new Date(doc.createdAt).toLocaleDateString('en-IN')}
-          </p>
-          {doc.verificationTier && (
-            <p className="text-slate-500 text-xs mt-0.5">
-              Tier: {doc.verificationTier === 'review_and_consult' ? 'Review + Consultation' : 'Review Only'}
-              {doc.pageCount && ` • ${doc.pageCount} pages`}
-            </p>
-          )}
-        </div>
-        <div className="text-right shrink-0">
-          <p className="text-[#C9A227] font-semibold text-sm">₹{doc.fee}</p>
-        </div>
-      </div>
-
-      {/* Actions */}
-      {(doc.status === 'in_progress' || doc.status === 'new') && (
-        <div className="flex gap-2 mt-2">
-          <label className="flex-1 cursor-pointer">
-            <span className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-medium transition-colors border border-white/10">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-              {uploading ? 'Uploading…' : 'Upload Deliverable'}
-            </span>
-            <input
-              type="file"
-              className="sr-only"
-              accept=".pdf,.doc,.docx"
-              onChange={handleUpload}
-            />
-          </label>
-          <button
-            onClick={handleComplete}
-            disabled={completing}
-            className="flex-1 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold transition-colors border border-emerald-500/30"
-          >
-            {completing ? 'Saving…' : 'Mark Complete'}
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-export default function DocumentsPage() {
-  const [serviceTab, setServiceTab] = useState<DocServiceType>('drafting')
-  const [draftTab,   setDraftTab]   = useState<DocStatus>('new')
-  const [docs, setDocs]             = useState<PortalDocument[]>([])
-  const [loading, setLoading]       = useState(true)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    const status = serviceTab === 'drafting' ? draftTab : undefined
-    const data   = await apiGetPortalDocuments(serviceTab, status)
-    setDocs(data)
-    setLoading(false)
-  }, [serviceTab, draftTab])
-
-  useEffect(() => { load() }, [load])
-
-  const handleComplete = useCallback(async (id: string) => {
-    await apiMarkDocumentComplete(id)
-    load()
-  }, [load])
+  const shown = state.status === 'ok' ? state.data.filter(o => queueTabFor(o.status) === tab) : []
 
   return (
     <div className="p-6 lg:p-8 max-w-4xl">
-      <div className="mb-8">
-        <h1 className="text-white text-2xl font-bold">Documents</h1>
-        <p className="text-slate-400 text-sm mt-1">Drafting and verification requests from clients</p>
+      <div className="mb-8 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-white text-2xl font-bold">Document orders</h1>
+          <p className="text-slate-400 text-sm mt-1">Orders clients have placed with you. Accept within the time limit, deliver the document, and the client reviews it.</p>
+        </div>
+        <Link href="/lawyer-dashboard/document-services" className="px-4 py-2 rounded-xl border border-white/15 text-slate-200 text-sm font-semibold hover:bg-white/5">Document services</Link>
       </div>
 
-      {/* Service type tabs */}
-      <div className="flex gap-1 p-1 bg-white/5 rounded-xl border border-white/8 mb-4 w-full sm:w-fit overflow-x-auto">
-        {SERVICE_TABS.map(t => (
-          <button key={t.key} onClick={() => setServiceTab(t.key)} className={`px-5 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${serviceTab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}>
-            {t.label}
+      <div className="flex gap-1 p-1 bg-white/5 rounded-xl border border-white/8 mb-6 w-full sm:w-fit overflow-x-auto" role="tablist">
+        {TABS.map(t => (
+          <button
+            key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+            className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${tab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
+          >
+            {t.label}{state.status === 'ok' && counts[t.key] > 0 ? ` (${counts[t.key]})` : ''}
           </button>
         ))}
       </div>
 
-      {/* Drafting sub-tabs */}
-      {serviceTab === 'drafting' && (
-        <div className="flex gap-1 mb-6 overflow-x-auto pb-1">
-          {DRAFT_SUB.map(t => (
-            <button key={t.key} onClick={() => setDraftTab(t.key)} className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all border ${draftTab === t.key ? 'bg-white/10 text-white border-white/20' : 'text-slate-500 border-transparent hover:text-slate-300'}`}>
-              {t.label}
-            </button>
-          ))}
+      {state.status === 'loading' && (
+        <div className="space-y-3" aria-busy="true">{[1, 2, 3].map(i => <div key={i} className="h-20 bg-[#0E1220] border border-white/8 rounded-xl animate-pulse" />)}</div>
+      )}
+
+      {state.status === 'error' && (
+        <div role="alert" className="p-6 rounded-2xl bg-red-500/10 border border-red-500/25 text-center">
+          <p className="text-red-200 font-semibold mb-1">We could not load your orders.</p>
+          <p className="text-red-300/80 text-sm mb-1">{state.message}</p>
+          <p className="text-red-300/80 text-sm mb-4">This is not an empty queue — it is a problem loading it. Orders waiting for you still have their time limit running, so please try again.</p>
+          <button onClick={load} className="px-5 py-2.5 rounded-xl bg-[#C9A227] text-[#0A0D14] text-sm font-bold">Try again</button>
         </div>
       )}
 
-      {/* Doc list */}
-      {loading ? (
-        <div className="space-y-3">{[1,2,3].map(i => <div key={i} className="h-20 bg-[#0E1220] border border-white/8 rounded-xl animate-pulse" />)}</div>
-      ) : docs.length === 0 ? (
+      {state.status === 'ok' && shown.length === 0 && (
         <div className="text-center py-16 bg-[#0E1220] border border-white/8 rounded-2xl">
-          <svg className="w-12 h-12 text-slate-700 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5"><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-          <p className="text-slate-500 text-sm">No documents in this queue</p>
+          <p className="text-slate-500 text-sm">{TABS.find(t => t.key === tab)?.empty}</p>
+          {state.data.length === 0 && (
+            <p className="text-slate-600 text-xs mt-2 max-w-sm mx-auto">
+              Clients can only order from you once you switch a service on under <Link href="/lawyer-dashboard/document-services" className="text-[#C9A227] underline">Document services</Link>.
+            </p>
+          )}
         </div>
-      ) : (
-        <div className="space-y-3">{docs.map(d => <DocCard key={d.id} doc={d} onComplete={handleComplete} />)}</div>
+      )}
+
+      {state.status === 'ok' && shown.length > 0 && (
+        <ul className="space-y-3">
+          {shown.map(o => {
+            const cd = o.status === 'new' ? acceptCountdown(o.acceptDeadline, now) : null
+            return (
+              <li key={o.id}>
+                <Link href={`/lawyer-dashboard/documents/${o.id}`} className="block bg-[#0E1220] border border-white/8 rounded-xl p-4 hover:border-white/20 transition-colors">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-white font-medium text-sm">{serviceTitle(o.serviceSlug)}</p>
+                      <p className="text-slate-500 text-xs mt-1">Order {o.orderNumber} · {formatDay(o.createdAt)}</p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-[#C9A227] font-semibold text-sm">{o.pricePaise != null ? formatPaise(o.pricePaise) : '—'}</p>
+                      <StatusBadge dark status={o.status} label={o.status === 'new' ? 'Needs your response' : undefined} />
+                    </div>
+                  </div>
+                  {cd && cd.label && (
+                    <p className={`text-xs mt-2 ${cd.expired ? 'text-red-300' : 'text-amber-300'}`}>
+                      {cd.expired ? 'Time to accept has ended — the client can cancel.' : `Accept within: ${cd.label}`}
+                    </p>
+                  )}
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
       )}
     </div>
   )

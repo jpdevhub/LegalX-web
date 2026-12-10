@@ -23,6 +23,10 @@ const GUARDED: { prefix: string; roles: Role[] }[] = [
   // Booking flows — clients only. A lawyer cannot buy their own services.
   { prefix: '/account',          roles: ['client'] },
   { prefix: '/request',          roles: ['client'] },
+  // Lawyer-priced document orders: buying and reading your orders is a client
+  // flow. A lawyer's own queue lives under /lawyer-dashboard.
+  { prefix: '/checkout',         roles: ['client'] },
+  { prefix: '/orders',           roles: ['client'] },
   { prefix: '/book',             roles: ['client'] },
 ]
 

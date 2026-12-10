@@ -5,6 +5,7 @@ import type { LegalDocument } from '@/lib/documents'
 import Link from 'next/link'
 import { FadeUp, StaggerParent, FadeUpChild } from '@/components/motion/MotionWrappers'
 import { ConsultBeforeFiling } from './ConsultBeforeFiling'
+import { LawyerPicker } from './LawyerPicker'
 
 // ── Document-type icons (SVG, inline) ────────────────────────────────────────
 function DocIcon({ iconKey }: { iconKey: string }) {
@@ -160,14 +161,16 @@ function DocHero({ doc }: { doc: LegalDocument }) {
               ))}
             </ul>
             <div className="flex flex-wrap items-center gap-4">
-              <Link
-                href={`/request/${doc.slug}`}
+              {/* No fixed price here: each lawyer sets their own, shown on their
+                  card in the list below. */}
+              <a
+                href="#lawyers"
                 className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover transition-colors duration-150 text-body-sm"
               >
-                {doc.tagline || 'Apply online'}
-              </Link>
+                See lawyers &amp; prices
+              </a>
               <div className="text-body-sm">
-                <span className="font-semibold text-ink dark:text-white">{doc.price}</span>
+                <span className="font-semibold text-ink dark:text-white">Price set by the lawyer you choose</span>
                 <span className="text-muted ml-1">· {doc.duration}</span>
               </div>
             </div>
@@ -341,7 +344,7 @@ function DocSteps({ doc }: { doc: LegalDocument }) {
     { n: '01', title: 'Requirements', desc: 'Answer a short questionnaire about your specific needs.' },
     { n: '02', title: 'Your Details', desc: 'Provide the names, addresses, and relevant party information.' },
     { n: '03', title: 'Review', desc: 'Preview the draft before proceeding.' },
-    { n: '04', title: 'Payment', desc: `Pay securely. ${doc.price} — no hidden charges.` },
+    { n: '04', title: 'Payment', desc: 'Pay securely at the price your chosen lawyer set. No hidden charges.' },
   ]
   return (
     <section className="py-14 bg-white dark:bg-[#0d0d0d]" aria-labelledby={`steps-${doc.slug}`}>
@@ -373,12 +376,12 @@ function DocSteps({ doc }: { doc: LegalDocument }) {
           ))}
         </StaggerParent>
         <FadeUp delay={0.2} className="mt-10 flex justify-center lg:justify-start">
-          <Link
-            href={`/request/${doc.slug}`}
+          <a
+            href="#lawyers"
             className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover transition-colors duration-150 text-body-sm"
           >
-            {doc.tagline || 'Get started'} — {doc.price}
-          </Link>
+            Choose a lawyer
+          </a>
         </FadeUp>
       </div>
     </section>
@@ -428,6 +431,7 @@ export function DocumentDetail({ doc }: { doc: LegalDocument }) {
   return (
     <>
       <DocHero doc={doc} />
+      <LawyerPicker doc={doc} />
       <DocDefinition doc={doc} />
       <DocBenefits doc={doc} />
       <DocRequiredDocs doc={doc} />

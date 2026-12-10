@@ -1,0 +1,469 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { apiGetMe } from '@/lib/api'
+import {
+  apiApproveOrder, apiCancelOrder, apiGetDeliverables, apiGetOrder, apiRateOrder, apiRequestRevision,
+  type Deliverable, type OrderDetail, type OrderTimelineEntry,
+} from '@/lib/orders'
+import {
+  acceptCountdown, buildTimeline, canApprove, canCancel, canRate, canRequestRevision,
+  createSubmitGate, DEFAULT_REFUND_METHOD, formatPaise, refundChoices, refundState, revisionsLeft,
+  toLoadState, validateRating, validateRevisionNote, type LoadState, type RefundMethod,
+} from '@/lib/orderLogic'
+import { StatusBadge, formatDay, formatWhen, serviceTitle } from './OrderBits'
+
+interface Loaded { order: OrderDetail; timeline: OrderTimelineEntry[] }
+
+const REFUND_LABEL: Record<RefundMethod, string> = {
+  coins: 'LX coins (recommended)',
+  razorpay: 'Original payment method',
+}
+
+function fileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+export function OrderDetailView({ orderId }: { orderId: string }) {
+  const router = useRouter()
+  const justPlaced = useSearchParams().get('placed') === '1'
+
+  const [state, setState] = useState<LoadState<Loaded>>({ status: 'loading' })
+  const [files, setFiles] = useState<LoadState<Deliverable[]> | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+
+  const [acting, setActing] = useState<null | 'cancel' | 'revision' | 'approve' | 'rate'>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const [confirm, setConfirm] = useState<null | 'cancel' | 'revision' | 'approve'>(null)
+  const [refundMethod, setRefundMethod] = useState<RefundMethod>(DEFAULT_REFUND_METHOD)
+  const [revisionNote, setRevisionNote] = useState('')
+  const [stars, setStars] = useState(0)
+  const [comment, setComment] = useState('')
+
+  // One latch for every action on this page: two taps, or a tap on "approve"
+  // while "cancel" is mid-flight, can never both go out.
+  const gate = useRef(createSubmitGate())
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+
+  const load = useCallback(async (opts: { silent?: boolean } = {}) => {
+    if (!opts.silent) setState({ status: 'loading' })
+    const detail = await toLoadState(() => apiGetOrder(orderId))
+    if (!mounted.current) return
+    if (detail.status === 'error' && opts.silent) {
+      // A refresh after an action failed to load. Keep what the person was
+      // looking at (and any success message) rather than replacing it with an
+      // error page, and say that the view may be stale.
+      setState(prev => prev.status === 'ok' ? prev : detail)
+      setActionError(prev => prev ?? 'We could not refresh this page, so it may be out of date. Reload it to see the latest.')
+      return
+    }
+    setState(detail)
+    if (detail.status === 'ok') {
+      const s = detail.data.order.status
+      // Files exist once something has been delivered (and stay through a revision).
+      if (s === 'delivered' || s === 'completed' || s === 'in_progress' || s === 'awaiting_client') {
+        const f = await toLoadState(() => apiGetDeliverables(orderId))
+        if (mounted.current) setFiles(f)
+      } else {
+        setFiles(null)
+      }
+      setStars(prev => prev || detail.data.order.rating || 0)
+      // Start the comment box from what was saved, so changing only the stars
+      // does not quietly wipe the comment.
+      setComment(prev => prev || detail.data.order.ratingComment || '')
+      if (s !== 'delivered') setRevisionNote('')
+    }
+  }, [orderId])
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const me = await apiGetMe()
+      if (cancelled) return
+      if (!me) { router.replace(`/login?redirect_to=${encodeURIComponent(`/orders/${orderId}`)}`); return }
+      await load()
+    })()
+    return () => { cancelled = true }
+  }, [load, orderId, router])
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [])
+
+  /** Runs one action under the latch, then re-reads the order from the server. */
+  async function run(kind: NonNullable<typeof acting>, fn: () => Promise<void>) {
+    if (!gate.current.tryEnter()) return
+    setActing(kind)
+    setActionError(null)
+    setNotice(null)
+    try {
+      await fn()
+    } catch (err) {
+      setActionError((err as Error)?.message || 'That did not work. Please try again.')
+    } finally {
+      // Always re-read: after an error the order may already have moved on
+      // (for example, the lawyer accepted just as you pressed cancel).
+      await load({ silent: true })
+      gate.current.leave()
+      if (mounted.current) { setActing(null); setConfirm(null) }
+    }
+  }
+
+  // ── Render states ───────────────────────────────────────────────────────────
+  if (state.status === 'loading') {
+    return <Shell><div className="space-y-3" aria-busy="true" aria-label="Loading your order">{[1, 2, 3].map(i => <div key={i} className="h-28 rounded-xl bg-surface-soft dark:bg-white/5 border border-hairline dark:border-white/10 animate-pulse" />)}</div></Shell>
+  }
+
+  if (state.status === 'error') {
+    const notFound = state.httpStatus === 404 || state.httpStatus === 403
+    return (
+      <Shell>
+        <div role="alert" className="rounded-xl border border-hairline dark:border-white/10 p-8 text-center">
+          <p className="font-semibold text-ink dark:text-white mb-1">{notFound ? 'We could not find that order.' : 'We could not load this order.'}</p>
+          <p className="text-body-sm text-body-text dark:text-slate-400 mb-4">
+            {notFound
+              ? 'It may belong to another account. If you have just paid, it can take a moment to appear — check My orders.'
+              : `${state.message} Your order is safe; this is a problem showing it. Please do not order again.`}
+          </p>
+          <div className="flex justify-center gap-3">
+            {(!notFound || justPlaced) && <button onClick={() => void load()} className="bg-primary text-white font-semibold px-6 py-2.5 rounded-md hover:bg-primary-hover text-body-sm">Try again</button>}
+            <Link href="/orders" className="border border-hairline dark:border-white/20 text-ink dark:text-white font-semibold px-6 py-2.5 rounded-md text-body-sm">My orders</Link>
+          </div>
+        </div>
+      </Shell>
+    )
+  }
+
+  const { order, timeline } = state.data
+  const steps = buildTimeline(timeline)
+  const refund = refundState(order, timeline)
+  const cd = order.status === 'new' ? acceptCountdown(order.acceptDeadline, now) : null
+  const choices = refundChoices(order)
+  const left = revisionsLeft(order)
+  const busy = acting !== null
+  // Approving closes the order, so it is offered only once the person can
+  // actually see that there is a file to approve.
+  const filesReady = files?.status === 'ok' && files.data.length > 0
+
+  return (
+    <Shell>
+      {justPlaced && order.status === 'new' && (
+        <div role="status" className="mb-6 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-4 text-body-sm text-emerald-800 dark:text-emerald-300">
+          <strong>Your order has been placed.</strong> {order.counterpartyName ?? 'Your lawyer'} has been notified and will accept it shortly.
+        </div>
+      )}
+
+      {notice && <div role="status" className="mb-6 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-4 text-body-sm text-emerald-800 dark:text-emerald-300">{notice}</div>}
+      {actionError && <div role="alert" className="mb-6 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4 text-body-sm text-red-700 dark:text-red-300">{actionError}</div>}
+
+      {/* Header */}
+      <div className="rounded-xl border border-hairline dark:border-white/10 bg-white dark:bg-white/5 p-6 mb-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-ink dark:text-white" style={{ fontSize: 'clamp(22px, 3vw, 30px)', fontWeight: 700, lineHeight: 1.2 }}>{serviceTitle(order.serviceSlug)}</h1>
+            <p className="text-body-sm text-muted mt-1">Order {order.orderNumber} · placed {formatDay(order.createdAt)}</p>
+          </div>
+          <StatusBadge status={order.status} />
+        </div>
+        <dl className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-5 text-body-sm">
+          <div><dt className="text-label-caps text-muted">Lawyer</dt><dd className="text-ink dark:text-white font-medium">{order.counterpartyName ?? '—'}</dd></div>
+          <div><dt className="text-label-caps text-muted">Price paid</dt><dd className="text-ink dark:text-white font-medium">{order.pricePaise != null ? formatPaise(order.pricePaise) : '—'}</dd></div>
+          <div><dt className="text-label-caps text-muted">Paid with</dt><dd className="text-ink dark:text-white font-medium">{order.payMethod === 'coins' ? 'LX coins' : order.payMethod === 'razorpay' ? 'UPI / card / netbanking' : '—'}</dd></div>
+        </dl>
+      </div>
+
+      {/* Acceptance countdown + cancel */}
+      {order.status === 'new' && (
+        <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="accept-h">
+          <h2 id="accept-h" className="text-display-md text-ink dark:text-white mb-1">Waiting for your lawyer to accept</h2>
+          <p className="text-body-sm text-body-text dark:text-slate-400">
+            {cd?.label
+              ? (cd.expired
+                ? 'The acceptance window has ended. You can still cancel below and get your money back.'
+                : <>Time left for the lawyer to accept: <strong className="text-ink dark:text-white">{cd.label}</strong>. If they do not accept in time, you can cancel for a refund.</>)
+              : 'The lawyer has a limited time to accept. Until they do, you can cancel for a refund.'}
+          </p>
+
+          {canCancel(order) && confirm !== 'cancel' && (
+            <button onClick={() => setConfirm('cancel')} disabled={busy} className="mt-4 border border-red-300 text-red-700 dark:text-red-300 dark:border-red-700 font-semibold px-5 py-2.5 rounded-md text-body-sm disabled:opacity-60">
+              Cancel this order
+            </button>
+          )}
+
+          {confirm === 'cancel' && (
+            <div className="mt-4 rounded-lg bg-surface-soft dark:bg-white/5 p-4">
+              <p className="font-semibold text-ink dark:text-white mb-2">Where should your refund go?</p>
+              <div className="space-y-2 mb-4">
+                {choices.map(m => (
+                  <label key={m} className="flex items-start gap-2 text-body-sm text-body-text dark:text-slate-300 cursor-pointer">
+                    <input type="radio" name="refund" checked={refundMethod === m} onChange={() => setRefundMethod(m)} disabled={busy} className="mt-1" />
+                    <span>
+                      <strong className="text-ink dark:text-white">{REFUND_LABEL[m]}</strong>
+                      {m === 'coins' && ' — credited straight back to your LX wallet. A coins refund may include a small bonus.'}
+                      {m === 'razorpay' && ' — returns to your card, UPI or bank; this can take a few working days.'}
+                    </span>
+                  </label>
+                ))}
+                {order.payMethod === 'coins' && <p className="text-[12px] text-muted">You paid with LX coins, so the refund goes back to LX coins.</p>}
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={() => void run('cancel', async () => {
+                    const r = await apiCancelOrder(order.id, choices.includes(refundMethod) ? refundMethod : DEFAULT_REFUND_METHOD)
+                    setNotice(!r.refund
+                      ? 'Order cancelled. Your refund status will appear below.'
+                      : r.refund.ok
+                        ? `Order cancelled. ${formatPaise(r.refund.amountPaise)} is being returned to ${r.refund.method === 'razorpay' ? 'your original payment method' : 'your LX coins'}.`
+                        : `Order cancelled. ${r.refund.message}`)
+                  })}
+                  disabled={busy}
+                  className="bg-red-600 text-white font-semibold px-5 py-2.5 rounded-md text-body-sm disabled:opacity-60 inline-flex items-center gap-2"
+                >
+                  {acting === 'cancel' && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+                  {acting === 'cancel' ? 'Cancelling…' : 'Yes, cancel and refund'}
+                </button>
+                <button onClick={() => setConfirm(null)} disabled={busy} className="border border-hairline dark:border-white/20 text-ink dark:text-white font-semibold px-5 py-2.5 rounded-md text-body-sm">Keep my order</button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {order.status === 'accepted' && (
+        <Callout>Your lawyer has accepted the order and will start work soon.</Callout>
+      )}
+      {order.status === 'in_progress' && (
+        <Callout>
+          {order.revisionCount > 0
+            ? `Your lawyer is working on revision ${order.revisionCount} of ${order.maxRevisions}.`
+            : 'Your lawyer is working on your document.'}
+        </Callout>
+      )}
+      {order.status === 'awaiting_client' && (
+        <Callout>
+          Your lawyer has asked for more information. Replying here is not available yet — please{' '}
+          <Link href="/account" className="underline font-semibold">open a support ticket</Link> and we will pass it on.
+        </Callout>
+      )}
+
+      {/* Refund state */}
+      {refund.state !== 'none' && (
+        <section className={`rounded-xl border p-5 mb-6 ${refund.state === 'delayed' ? 'border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700' : 'border-hairline dark:border-white/10'}`} aria-labelledby="refund-h">
+          <h2 id="refund-h" className="font-semibold text-ink dark:text-white mb-1">
+            {refund.state === 'done' ? 'Refund complete' : refund.state === 'delayed' ? 'Refund delayed — being reviewed' : 'Refund in progress'}
+          </h2>
+          <p className="text-body-sm text-body-text dark:text-slate-300">
+            {refund.state === 'done' && (
+              <>
+                {refund.amountPaise != null ? `${formatPaise(refund.amountPaise)} was returned to ${refund.method === 'razorpay' ? 'your original payment method' : 'your LX coins'}` : 'Your money was returned'}
+                {refund.bonusPaise ? `, plus a ${formatPaise(refund.bonusPaise)} bonus in LX coins` : ''}.
+              </>
+            )}
+            {refund.state === 'delayed' && 'Your refund took longer than usual and is being reviewed by our team. You do not need to do anything, and your money is not lost.'}
+            {refund.state === 'pending' && 'Your cancellation is recorded and the refund is being processed. This page will show when it is complete.'}
+          </p>
+        </section>
+      )}
+
+      {/* Deliverables */}
+      {files && (
+        <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="files-h">
+          <h2 id="files-h" className="text-display-md text-ink dark:text-white mb-3">Your document</h2>
+          {files.status === 'loading' && <p className="text-body-sm text-muted">Loading…</p>}
+          {files.status === 'error' && (
+            <p className="text-body-sm text-red-700 dark:text-red-300">
+              We could not load your files ({files.message}). <button onClick={() => void load({ silent: true })} className="underline font-semibold">Try again</button>
+            </p>
+          )}
+          {files.status === 'ok' && files.data.length === 0 && <p className="text-body-sm text-muted">No file has been delivered yet.</p>}
+          {files.status === 'ok' && files.data.length > 0 && (
+            <ul className="space-y-2">
+              {files.data.map(f => (
+                <li key={f.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-soft dark:bg-white/5 px-4 py-3">
+                  <span className="min-w-0">
+                    <span className="block text-body-sm font-medium text-ink dark:text-white truncate">{f.fileName}</span>
+                    <span className="block text-[11px] text-muted">{fileSize(f.sizeBytes)} · delivered {formatWhen(f.createdAt)}</span>
+                  </span>
+                  <a href={f.url} target="_blank" rel="noopener noreferrer" className="bg-primary text-white font-semibold px-4 py-2 rounded-md text-body-sm hover:bg-primary-hover">Download</a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* Review: revise or approve */}
+      {order.status === 'delivered' && (
+        <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="review-h">
+          <h2 id="review-h" className="text-display-md text-ink dark:text-white mb-1">Review your document</h2>
+          <p className="text-body-sm text-body-text dark:text-slate-400 mb-4">
+            Read it carefully. If it is right, approve it. If something needs changing, request a revision and tell your lawyer what to fix.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-lg bg-surface-soft dark:bg-white/5 p-4">
+              <p className="font-semibold text-ink dark:text-white mb-1">Request a revision</p>
+              <p className="text-[12px] text-muted mb-3">
+                {left > 0 ? `${left} of ${order.maxRevisions} revisions left.` : `You have used all ${order.maxRevisions} revisions.`}
+              </p>
+              {canRequestRevision(order) ? (
+                <>
+                  <textarea
+                    value={revisionNote}
+                    onChange={e => setRevisionNote(e.target.value)}
+                    maxLength={2000}
+                    rows={4}
+                    disabled={busy}
+                    aria-label="What should be changed"
+                    placeholder="What should your lawyer change? Be specific — this note is the only way to tell them."
+                    className="w-full px-3 py-2 text-body-sm text-ink dark:text-white border border-hairline dark:border-white/15 rounded-md bg-white dark:bg-white/5 focus:outline-none focus:border-primary"
+                  />
+                  {confirm !== 'revision' ? (
+                    <button
+                      onClick={() => {
+                        const bad = validateRevisionNote(revisionNote)
+                        if (bad) { setActionError(bad); return }
+                        setActionError(null); setConfirm('revision')
+                      }}
+                      disabled={busy}
+                      className="mt-3 border border-primary text-primary font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60"
+                    >Request a revision</button>
+                  ) : (
+                    <div className="mt-3 text-body-sm">
+                      <p className="mb-2 text-body-text dark:text-slate-300">This uses one of your {left} remaining revisions. Send it?</p>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => void run('revision', async () => {
+                            await apiRequestRevision(order.id, revisionNote)
+                            setRevisionNote('')
+                            setNotice('Revision requested. Your lawyer has been notified with your note.')
+                          })}
+                          disabled={busy}
+                          className="bg-primary text-white font-semibold px-4 py-2 rounded-md disabled:opacity-60"
+                        >{acting === 'revision' ? 'Sending…' : 'Yes, send it'}</button>
+                        <button onClick={() => setConfirm(null)} disabled={busy} className="border border-hairline dark:border-white/20 px-4 py-2 rounded-md text-ink dark:text-white">Not yet</button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-body-sm text-body-text dark:text-slate-400">No revisions are left. You can still approve the document, or contact support if something is wrong.</p>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-surface-soft dark:bg-white/5 p-4">
+              <p className="font-semibold text-ink dark:text-white mb-1">Approve</p>
+              <p className="text-[12px] text-muted mb-3">Tell your lawyer you are satisfied. This closes the order — you cannot request revisions afterwards.</p>
+              {canApprove(order) && !filesReady && (
+                <p className="text-body-sm text-body-text dark:text-slate-400">
+                  {files?.status === 'error'
+                    ? 'Approving is available once your document has loaded above — use “Try again” there.'
+                    : files?.status === 'ok'
+                      ? 'No file is attached to this delivery yet, so there is nothing to approve. Please contact support.'
+                      : 'Your document is loading — you can approve once you can see it above.'}
+                </p>
+              )}
+              {canApprove(order) && filesReady && confirm !== 'approve' && (
+                <button onClick={() => setConfirm('approve')} disabled={busy} className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60">Approve the document</button>
+              )}
+              {confirm === 'approve' && filesReady && (
+                <div className="text-body-sm">
+                  <p className="mb-2 text-body-text dark:text-slate-300">Approve and close this order?</p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => void run('approve', async () => { await apiApproveOrder(order.id); setNotice('Thank you — the order is complete.') })}
+                      disabled={busy}
+                      className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-md disabled:opacity-60"
+                    >{acting === 'approve' ? 'Approving…' : 'Yes, approve'}</button>
+                    <button onClick={() => setConfirm(null)} disabled={busy} className="border border-hairline dark:border-white/20 px-4 py-2 rounded-md text-ink dark:text-white">Not yet</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Rating */}
+      {canRate(order) && (
+        <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="rate-h">
+          <h2 id="rate-h" className="text-display-md text-ink dark:text-white mb-1">{order.rating ? 'Your rating' : 'Rate this document'}</h2>
+          {order.rating && <p className="text-body-sm text-body-text dark:text-slate-400 mb-2">You rated this {order.rating} out of 5{order.ratingComment ? ` — “${order.ratingComment}”` : ''}. You can change it below.</p>}
+          <div className="flex gap-1 mb-3" role="radiogroup" aria-label="Rating from 1 to 5">
+            {[1, 2, 3, 4, 5].map(n => (
+              <button
+                key={n} type="button" role="radio" aria-checked={stars === n} aria-label={`${n} star${n === 1 ? '' : 's'}`}
+                onClick={() => setStars(n)} disabled={busy}
+                className={`text-[28px] leading-none ${n <= stars ? 'text-primary' : 'text-slate-300 dark:text-slate-600'}`}
+              >★</button>
+            ))}
+          </div>
+          <textarea
+            value={comment} onChange={e => setComment(e.target.value)} maxLength={2000} rows={3} disabled={busy}
+            aria-label="Comment (optional)" placeholder="Comment (optional)"
+            className="w-full px-3 py-2 text-body-sm text-ink dark:text-white border border-hairline dark:border-white/15 rounded-md bg-white dark:bg-white/5 focus:outline-none focus:border-primary"
+          />
+          <button
+            onClick={() => {
+              const bad = validateRating(stars, comment)
+              if (bad) { setActionError(bad); return }
+              void run('rate', async () => { await apiRateOrder(order.id, stars, comment); setNotice('Thanks for your rating.') })
+            }}
+            disabled={busy || stars === 0}
+            className="mt-3 bg-primary text-white font-semibold px-5 py-2.5 rounded-md text-body-sm disabled:opacity-60"
+          >{acting === 'rate' ? 'Saving…' : order.rating ? 'Update rating' : 'Submit rating'}</button>
+        </section>
+      )}
+
+      {order.customerNotes && (
+        <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="notes-h">
+          <h2 id="notes-h" className="text-display-md text-ink dark:text-white mb-2">What you asked for</h2>
+          <p className="text-body-sm text-body-text dark:text-slate-300 whitespace-pre-wrap">{order.customerNotes}</p>
+        </section>
+      )}
+
+      {/* Timeline */}
+      <section className="rounded-xl border border-hairline dark:border-white/10 p-6" aria-labelledby="timeline-h">
+        <h2 id="timeline-h" className="text-display-md text-ink dark:text-white mb-4">Order timeline</h2>
+        {steps.length === 0 ? (
+          <p className="text-body-sm text-muted">No updates yet.</p>
+        ) : (
+          <ol className="space-y-4">
+            {steps.map(s => (
+              <li key={s.key} className="flex gap-3">
+                <span aria-hidden="true" className={`mt-1.5 w-2.5 h-2.5 rounded-full flex-shrink-0 ${s.delayed ? 'bg-amber-500' : 'bg-primary'}`} />
+                <div>
+                  <p className={`text-body-sm font-semibold ${s.delayed ? 'text-amber-700 dark:text-amber-400' : 'text-ink dark:text-white'}`}>{s.title}</p>
+                  {s.note && <p className="text-body-sm text-body-text dark:text-slate-400 whitespace-pre-wrap">{s.note}</p>}
+                  <p className="text-[11px] text-muted">{formatWhen(s.at)}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+    </Shell>
+  )
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="bg-white dark:bg-[#0d0d0d] min-h-screen">
+      <div className="max-w-[900px] mx-auto px-5 md:px-8 py-10">
+        <Link href="/orders" className="text-body-sm text-muted hover:text-primary transition-colors">← My document orders</Link>
+        <div className="mt-4">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+function Callout({ children }: { children: React.ReactNode }) {
+  return <div className="rounded-xl border border-hairline dark:border-white/10 bg-surface-soft dark:bg-white/5 p-5 mb-6 text-body-sm text-body-text dark:text-slate-300">{children}</div>
+}

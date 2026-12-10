@@ -88,7 +88,9 @@ hooks/                client hooks
 lib/
   api.ts              backend API client (cookie + CSRF)
   documents.ts        the 8 services (mirror of backend catalogue)
-  lawyers.ts          ⚠ hardcoded seed lawyers — see Known gaps / G9
+  lawyers.ts          lawyer directory helpers (no fallback data — G9 resolved)
+  orders.ts           document-order API calls (lawyer-priced flow)
+  orderLogic.ts       pure money/order rules, tested: `npm test`
   knowledge.ts  gonePaths.ts  utils.ts
 public/manifest.json  single installable PWA (standalone, theme #0A0D14)
 proxy.ts              dev proxy to the backend API
@@ -97,12 +99,12 @@ scripts/              build/util scripts
 
 ## Known gaps
 
-- **Lawyer PWA CSRF (backend G8):** the backend's lawyer mutation routes
-  (`settings`, `bank-details`, `status`, `heartbeat`, `onboarding`) are mounted
-  **without CSRF**. Fine for the Bearer-based apps, but this cookie-based lawyer
-  PWA needs those routes CSRF-protected. Tracked in `legalX-backend/CLAUDE.md`.
-- **Seed lawyers (G9):** `lib/lawyers.ts` ships hardcoded lawyers
-  (`adv-arjun-sharma`, `adv-priya-mehta`, `adv-rahul-verma`, `adv-deepak-gupta`,
-  `adv-kavya-nair`). These must come from the API — no mock data in production.
+- **CSRF on lawyer mutations (G8):** the backend now mounts `/api/lawyers` and
+  `/api/orders` behind CSRF. Every mutation from this app goes through
+  `apiFetch` (adds `x-csrf-token`); the multipart uploads use
+  `apiCsrfHeaders()`. Keep it that way — never call `fetch` directly for a
+  POST/PUT/PATCH/DELETE.
+- **Seed lawyers (G9):** resolved — `lib/lawyers.ts` no longer contains invented
+  advocates. Lawyers come from the API only; keep it that way.
 - PWA manifest is a single site-wide scope (`start_url /`); if the lawyer area
   needs its own installable scope/theme, that is still to be decided.
