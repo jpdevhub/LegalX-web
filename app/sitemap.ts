@@ -49,6 +49,9 @@ const STATIC_ROUTES: [string, MetadataRoute.Sitemap[number]['changeFrequency'], 
   ['/privacy',                            'yearly',  0.3],
   ['/terms',                              'yearly',  0.3],
   ['/compliance',                         'yearly',  0.3],
+  ['/refund-policy',                      'yearly',  0.3],
+  ['/delivery-policy',                    'yearly',  0.3],
+  ['/grievance-officer',                  'yearly',  0.3],
 ]
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {

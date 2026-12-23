@@ -33,6 +33,9 @@ const FOOTER_LINKS = {
     { label: 'Privacy Policy', href: '/privacy' },
     { label: 'Terms of Service', href: '/terms' },
     { label: 'Compliance', href: '/compliance' },
+    { label: 'Refund & Cancellation', href: '/refund-policy' },
+    { label: 'Service Delivery', href: '/delivery-policy' },
+    { label: 'Grievance Officer', href: '/grievance-officer' },
   ],
 }
 

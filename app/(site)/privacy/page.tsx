@@ -48,7 +48,7 @@ export default function PrivacyPolicyPage() {
 
           <section>
             <h2 className="text-xl font-semibold text-white mb-3">5. Your Rights</h2>
-            <p>You may request access to, correction of, or deletion of your personal data at any time by contacting us at <a href="mailto:privacy@legalxonline.com" className="text-[#C9A227] hover:underline">privacy@legalxonline.com</a>.</p>
+            <p>You may request access to, correction of, or deletion of your personal data at any time by contacting us at <a href="mailto:privacy@legalxonline.com" className="text-[#C9A227] hover:underline">privacy@legalxonline.com</a>, or our <Link href="/grievance-officer" className="text-[#C9A227] hover:underline">Grievance Officer</Link> if an earlier request was not resolved.</p>
           </section>
 
           <section>
