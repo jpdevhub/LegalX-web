@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { motion } from 'framer-motion'
 import { ApiError, apiGetConsultationToken, apiSubmitReview, type AgoraSession } from '@/lib/api'
-import TopUpPanel from '@/components/consultation/TopUpPanel'
+import TopUpPanel, { holdKey, rememberHold } from '@/components/consultation/TopUpPanel'
 
 // Agora must be loaded client-side only (no SSR support)
 const ChatRoom = dynamic(() => import('@/components/consultation/ChatRoom'), { ssr: false })
@@ -55,13 +55,13 @@ export default function ConsultationPage() {
         // No session comes back once the money is used up, so keep the two
         // numbers a top-up needs for a reload during the grace. Not secrets.
         if (s.role === 'client' && s.feePerMinute && s.heldMinutes != null) {
-          sessionStorage.setItem(`lx-consult-${id}`, JSON.stringify({ fee: s.feePerMinute, held: s.heldMinutes }))
+          rememberHold(id, s.feePerMinute, s.heldMinutes)
         }
       } catch (err: any) {
         if (cancelled) return
         setError(err?.message || 'Could not join this consultation.')
         if (err instanceof ApiError && err.code === 'BALANCE_EXHAUSTED' && !err.body.closed) {
-          const saved = sessionStorage.getItem(`lx-consult-${id}`)
+          const saved = sessionStorage.getItem(holdKey(id))
           if (saved) setTopUp(JSON.parse(saved))
         }
       } finally {
@@ -139,6 +139,7 @@ export default function ConsultationPage() {
       viewerRole={session.role}
       feePerMinute={session.feePerMinute ?? undefined}
       heldMinutes={session.heldMinutes}
+      startedAt={session.startedAt}
       onEnded={handleEnded}
     />
   )

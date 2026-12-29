@@ -90,7 +90,8 @@ export function OrderCall({ orderId, room, onChanged }: { orderId: string; room:
       const AgoraRTC = (await import('agora-rtc-sdk-ng')).default
       // Microphone first, so a refused permission never rings the other side.
       mic = await AgoraRTC.createMicrophoneAudioTrack()
-      token = await apiCallToken(orderId)
+      // Answering names the call: if the caller gave up, this must not ring them back.
+      token = await apiCallToken(orderId, shouldRing(call) ? call!.id : undefined)
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' })
       client.on('user-published', async (user, type) => {
         if (type !== 'audio') return

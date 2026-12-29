@@ -51,7 +51,7 @@ export default function AdminOrderReviewsPage() {
       setOutcome(!refund
         ? `Order ${active.orderNumber}: decision recorded.`
         : refund.ok
-          ? `Order ${active.orderNumber}: ${formatPaise(refund.amountPaise)} refunded to ${refund.method === 'razorpay' ? 'the original payment method' : 'LX coins'}.`
+          ? `Order ${active.orderNumber}: ${formatPaise(refund.amountPaise + (refund.addonsPaise ?? 0))} refunded to ${refund.method === 'razorpay' ? 'the original payment method' : 'LX coins'}.`
           : `Order ${active.orderNumber}: closed, but the refund did not go through yet (${refund.error}). It is retried automatically.`)
       setActive(null)
       reload()

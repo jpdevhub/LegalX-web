@@ -76,6 +76,8 @@ self.addEventListener('notificationclick', event => {
     if (there) {
       await there.focus()
       const at = new URL(there.url)
+      // A query we did not ask for (?placed=1) must not turn a hash jump into a reload.
+      if (!want.search) want.search = at.search
       if ((want.search || want.hash) && at.search + at.hash !== want.search + want.hash && 'navigate' in there) {
         try { await there.navigate(want.href) } catch { /* closed */ }
       }
@@ -83,9 +85,11 @@ self.addEventListener('notificationclick', event => {
     }
 
     // Reuse a tab that is already open rather than piling up windows — but never
-    // one in a consultation room, which navigating away would end.
+    // one in a consultation room or on an order, where navigating away would end
+    // a call.
+    const inCall = /^\/(consultation|orders|lawyer-dashboard\/documents)\/./
     for (const client of all) {
-      if ('focus' in client && !new URL(client.url).pathname.startsWith('/consultation/')) {
+      if ('focus' in client && !inCall.test(new URL(client.url).pathname)) {
         await client.focus()
         if ('navigate' in client) {
           try { await client.navigate(target) } catch { /* cross-origin or closed */ }

@@ -10,7 +10,7 @@ import {
   attachmentHref,
   type ChatMessage,
 } from '@/lib/api'
-import TopUpPanel from './TopUpPanel'
+import TopUpPanel, { rememberHold } from './TopUpPanel'
 
 /**
  * A text consultation.
@@ -137,6 +137,10 @@ export default function ChatRoom({
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
   }, [live])
+
+  useEffect(() => {
+    if (viewerRole === 'client' && feePerMinute && heldMinutes !== null) rememberHold(consultationId, feePerMinute, heldMinutes)
+  }, [consultationId, viewerRole, feePerMinute, heldMinutes])
 
   // ── Scrolling ──────────────────────────────────────────────────────────────
   // Follow new messages only when the reader is already at the bottom. Yanking

@@ -28,7 +28,8 @@ export interface DecisionResult {
   ok: true
   decision: ReviewDecision
   orderStatus: string
-  refund: null | { ok: true; method: string; amountPaise: number; bonusPaise: number } | { ok: false; error: string }
+  /** `addonsPaise`: paid add-ons returned on top of `amountPaise`. */
+  refund: null | { ok: true; method: string; amountPaise: number; bonusPaise: number; addonsPaise?: number } | { ok: false; error: string }
 }
 
 export interface RevealedMessage {

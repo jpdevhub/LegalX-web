@@ -12,6 +12,19 @@ import { addonView, reusableSendId, type SendAttempt } from '@/lib/orderRoomLogi
 import { formatWhen } from '@/components/sections/orders/OrderBits'
 import { body, card, errorText, field, heading, message, primary, secondary, small } from './ui'
 
+// A card payment taken but not yet confirmed leaves the quote open on the
+// server, which would accept a second payment in coins. Kept across a reload.
+const confirmingKey = (addonId: string) => `lx-addon-confirming-${addonId}`
+function isConfirming(addonId: string): boolean {
+  try { return sessionStorage.getItem(confirmingKey(addonId)) !== null } catch { return false }
+}
+function setConfirming(addonId: string, on: boolean) {
+  try {
+    if (on) sessionStorage.setItem(confirmingKey(addonId), '1')
+    else sessionStorage.removeItem(confirmingKey(addonId))
+  } catch { /* storage blocked: the state below still covers this page */ }
+}
+
 /** Extra work the lawyer proposes; the client pays or declines. */
 export function Addons({ orderId, room, onChanged }: { orderId: string; room: Room; onChanged: () => void }) {
   const [addons, setAddons] = useState<Addon[] | null>(null)
@@ -19,6 +32,7 @@ export function Addons({ orderId, room, onChanged }: { orderId: string; room: Ro
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [short, setShort] = useState(false)
+  const [unconfirmed, setUnconfirmed] = useState<string[]>([])
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const gate = useRef(createSubmitGate())
@@ -67,10 +81,14 @@ export function Addons({ orderId, room, onChanged }: { orderId: string; room: Ro
       keyId: r.keyId, orderId: r.orderId, amount: r.amount, currency: r.currency,
       description: 'Add-on for your document order', closeOnFailure: true,
       onPaid: async p => {
+        setConfirming(a.id, true)
+        setUnconfirmed(ids => [...ids, a.id])
         const proof = { razorpayOrderId: p.razorpay_order_id, razorpayPaymentId: p.razorpay_payment_id, razorpaySignature: p.razorpay_signature }
         for (let i = 0; ; i++) {
           try {
             const done = await apiVerifyAddon(orderId, a.id, proof)
+            setConfirming(a.id, false)
+            setUnconfirmed(ids => ids.filter(id => id !== a.id))
             setNotice(done.returnedAsCoins
               ? 'This add-on was no longer open, so the amount is now in your LX coins.'
               : 'Paid. Your lawyer has been notified.')
@@ -128,7 +146,10 @@ export function Addons({ orderId, room, onChanged }: { orderId: string; room: Ro
                 <p className="font-bold text-ink dark:text-white whitespace-nowrap">{formatPaise(a.amountPaise)}</p>
               </div>
               <p className={small}>{view.label} · {formatWhen(a.createdAt)}</p>
-              {view.open && !lawyer && (
+              {view.open && !lawyer && (unconfirmed.includes(a.id) || isConfirming(a.id)) && (
+                <p role="status" className="text-body-sm text-amber-700 dark:text-amber-400 mt-2">Your card payment is being confirmed. Please do not pay again.</p>
+              )}
+              {view.open && !lawyer && !unconfirmed.includes(a.id) && !isConfirming(a.id) && (
                 <div className="flex flex-wrap gap-2 mt-2">
                   {room.actions.payAddon && <>
                     <button onClick={() => void run(() => pay(a, 'coins'))} disabled={busy} className={primary}>Accept and pay with LX coins</button>

@@ -16,6 +16,16 @@ import { extendTarget, MAX_HELD_MINUTES } from '@/lib/orderRoomLogic'
 
 const AMOUNTS = [100, 200, 500, 1000]
 
+/**
+ * What a top-up needs when no session can be fetched (reload after the paid time
+ * ran out). Kept current: asking for a total below the real hold adds nothing.
+ */
+export const holdKey = (consultationId: string) => `lx-consult-${consultationId}`
+export function rememberHold(consultationId: string, fee: number, held: number) {
+  try { sessionStorage.setItem(holdKey(consultationId), JSON.stringify({ fee, held })) }
+  catch { /* storage blocked: only the reload shortcut is lost */ }
+}
+
 interface Props {
   consultationId: string
   feePerMinute: number
@@ -48,6 +58,8 @@ export default function TopUpPanel({ consultationId, feePerMinute, heldMinutes, 
         amount: order.amount,
         currency: order.currency,
         description: 'Wallet top-up to continue your consultation',
+        // So a retry inside the sheet cannot succeed after this panel reported failure.
+        closeOnFailure: true,
         onPaid: async r => {
           const { extension } = await apiVerifyTopup({
             razorpayOrderId: r.razorpay_order_id,
