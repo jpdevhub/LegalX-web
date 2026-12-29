@@ -149,7 +149,7 @@ export interface AttemptOpts {
   now?: number
 }
 
-interface AttemptRecord { id: string; at: number; uncertain?: boolean }
+interface AttemptRecord { id: string; at: number; uncertain?: boolean; consent?: boolean }
 
 /**
  * The key is per (user, service, lawyer, payment method), and survives price
@@ -174,7 +174,7 @@ function parseAttempt(raw: string | null | undefined, now: number): AttemptRecor
     const v = JSON.parse(raw) as Partial<AttemptRecord>
     if (!isUuid(v.id) || typeof v.at !== 'number') return null
     if (now - v.at > ATTEMPT_TTL_MS || v.at > now + 60_000) return null
-    return { id: v.id, at: v.at, uncertain: v.uncertain === true }
+    return { id: v.id, at: v.at, uncertain: v.uncertain === true, consent: typeof v.consent === 'boolean' ? v.consent : undefined }
   } catch { return null }
 }
 
@@ -230,6 +230,25 @@ export function isAttemptUncertain(
   return readAttempt(store, name, opts.now ?? Date.now())?.uncertain === true
 }
 
+/**
+ * The open-offer choice travels with the attempt, so a retry after a reload
+ * shows what was sent rather than asking again and silently ignoring the answer.
+ */
+export function setAttemptConsent(
+  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, consent: boolean, opts: AttemptOpts = {},
+): void {
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
+  const rec = readAttempt(store, name, opts.now ?? Date.now())
+  if (rec) writeAttempt(store, name, { ...rec, consent })
+}
+
+export function getAttemptConsent(
+  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, opts: AttemptOpts = {},
+): boolean | null {
+  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
+  return readAttempt(store, name, opts.now ?? Date.now())?.consent ?? null
+}
+
 /** Call once the order is confirmed (or the person starts over on purpose). */
 export function clearRequestId(
   store: KeyValueStore | null,
@@ -273,6 +292,8 @@ export interface PlaceOrderInput {
   /** The price (paise) on screen when the person pressed Pay. */
   expectedPricePaise: number
   clientRequestId: string
+  /** May another verified lawyer take it if this one does not? The client must have chosen. */
+  openOfferConsent: boolean
 }
 
 export interface RazorpayHandoff {

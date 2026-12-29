@@ -15,9 +15,10 @@ import {
 import {
   classifyVerifyError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise, getRequestId,
   isAttemptUncertain, loadPendingPayment, markAttemptUncertain, placeOrder, savePendingPayment, toLoadState,
-  VERIFY_RETRY_DELAYS_MS,
+  VERIFY_RETRY_DELAYS_MS, getAttemptConsent, setAttemptConsent,
   type LoadState, type PayMethod, type PendingRecord, type VerifyFailure,
 } from '@/lib/orderLogic'
+import { canLeaveCheckout } from '@/lib/orderRoomLogic'
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
@@ -55,6 +56,8 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
   const [payMethod, setPayMethod] = useState<PayMethod>('coins')
   const [notes, setNotes] = useState('')
+  // Required, and deliberately not pre-selected: null until the client picks.
+  const [consent, setConsent] = useState<boolean | null>(null)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -156,6 +159,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
       if (isAttemptUncertain(safeLocalStore(), doc.slug, lawyerId, 'coins', { userId: me.id })) {
         setPayMethod('coins')
         setUncertain(true)
+        setConsent(getAttemptConsent(safeLocalStore(), doc.slug, lawyerId, 'coins', { userId: me.id }))
         setError('Your last attempt to place this order did not get a clear answer, so it may already exist.')
       }
 
@@ -178,6 +182,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   // ── Pay ─────────────────────────────────────────────────────────────────────
   async function handlePay() {
     if (shownPricePaise === null || userId === null || priceLocked) return
+    if (!canLeaveCheckout(consent) || consent === null) return
     if (!gate.current.tryEnter()) return // a second click in the same tick is refused here
     setBusy(true)
     setError(null)
@@ -193,9 +198,10 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
     try {
       const clientRequestId = getRequestId(store, newRequestId, doc.slug, lawyerId, payMethod, scope)
+      setAttemptConsent(store, doc.slug, lawyerId, payMethod, consent, scope)
       const result = await placeOrder(apiPostOrder, {
         serviceSlug: doc.slug, lawyerId, payMethod, customerNotes: notes,
-        expectedPricePaise: expected, clientRequestId,
+        expectedPricePaise: expected, clientRequestId, openOfferConsent: consent,
       })
 
       if (!result.ok) {
@@ -381,7 +387,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
               <section aria-labelledby="notes-h">
                 <h2 id="notes-h" className="text-display-md text-ink dark:text-white mb-2">Tell your lawyer what you need</h2>
                 <p className="text-body-sm text-body-text dark:text-slate-400 mb-3">
-                  This is the only information your lawyer receives with the order — there is no chat yet. Include names, dates, addresses and anything specific you want in the document.
+                  Include names, dates, addresses and anything specific you want in the document. After ordering you can also chat with your lawyer and send files from the order page.
                 </p>
                 <textarea
                   value={notes}
@@ -431,6 +437,25 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 )}
               </fieldset>
 
+              <fieldset aria-required="true">
+                <legend className="text-display-md text-ink dark:text-white mb-1">If this lawyer declines or does not reply in time</legend>
+                <p className="text-body-sm text-body-text dark:text-slate-400 mb-3">Choose one to continue.</p>
+                <div className="space-y-3">
+                  {([
+                    [true, 'Another verified lawyer', 'Offer my order to another verified lawyer. I never pay more: any price difference returns to me as LX coins. If nobody takes it, I am refunded in full.'],
+                    [false, 'Refund me', 'Cancel the order and refund me in full.'],
+                  ] as const).map(([value, title, detail]) => (
+                    <label key={title} className={`flex gap-3 p-4 rounded-xl border cursor-pointer ${consent === value ? 'border-primary bg-primary/5' : 'border-hairline dark:border-white/15'}`}>
+                      <input type="radio" name="open-offer" required checked={consent === value} onChange={() => setConsent(value)} disabled={busy || (uncertain && consent !== null)} className="mt-1" />
+                      <span className="flex-1">
+                        <span className="block font-semibold text-ink dark:text-white">{title}</span>
+                        <span className="block text-body-sm text-body-text dark:text-slate-400">{detail}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
               {notice && (
                 <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 text-body-sm text-ink dark:text-white">{notice}</div>
               )}
@@ -459,13 +484,16 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
               <div>
                 <button
                   onClick={() => void handlePay()}
-                  disabled={busy || priceLocked}
+                  disabled={busy || priceLocked || !canLeaveCheckout(consent)}
                   aria-busy={busy}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-primary hover:bg-primary-hover text-white font-semibold px-8 py-3.5 rounded-lg transition-colors text-body-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {busy && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
                   {payLabel}
                 </button>
+                {!canLeaveCheckout(consent) && (
+                  <p className="text-body-sm text-amber-700 dark:text-amber-400 mt-2">Choose what should happen if this lawyer cannot take your order.</p>
+                )}
                 <p className="text-[11px] text-muted mt-3 max-w-md">
                   You are charged exactly {priceLabel} — the price shown here. If the lawyer changes it before you pay, we will show you the new price first.
                 </p>
