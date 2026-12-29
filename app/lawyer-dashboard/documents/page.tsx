@@ -1,7 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { OpenOffers } from '@/components/lawyer-portal/OpenOffers'
 import { apiListOrders, type OrderSummary } from '@/lib/orders'
 import { acceptCountdown, formatPaise, queueTabFor, toLoadState, type LoadState, type QueueTab } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
@@ -23,6 +25,13 @@ const TABS: { key: QueueTab; label: string; empty: string }[] = [
 ]
 
 export default function DocumentOrdersPage() {
+  // useSearchParams needs a boundary for the static build.
+  return <Suspense fallback={null}><Queue /></Suspense>
+}
+
+function Queue() {
+  const router = useRouter()
+  const offers = useSearchParams().get('tab') === 'offers'
   const [state, setState] = useState<LoadState<OrderSummary[]>>({ status: 'loading' })
   const [tab, setTab] = useState<QueueTab>('new')
   const [now, setNow] = useState(() => Date.now())
@@ -74,14 +83,19 @@ export default function DocumentOrdersPage() {
       <div className="flex gap-1 p-1 bg-white/5 rounded-xl border border-white/8 mb-6 w-full sm:w-fit overflow-x-auto" role="tablist">
         {TABS.map(t => (
           <button
-            key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
-            className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${tab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
+            key={t.key} role="tab" aria-selected={!offers && tab === t.key} onClick={() => { setTab(t.key); if (offers) router.replace('/lawyer-dashboard/documents') }}
+            className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${!offers && tab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
           >
             {t.label}{state.status === 'ok' && counts[t.key] > 0 ? ` (${counts[t.key]})` : ''}
           </button>
         ))}
+        <button
+          role="tab" aria-selected={offers} onClick={() => router.replace('/lawyer-dashboard/documents?tab=offers')}
+          className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${offers ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
+        >Open offers</button>
       </div>
 
+      {offers ? <OpenOffers /> : <>
       {state.status === 'loading' && (
         <div className="space-y-3" aria-busy="true">{[1, 2, 3].map(i => <div key={i} className="h-20 bg-[#0E1220] border border-white/8 rounded-xl animate-pulse" />)}</div>
       )}
@@ -134,6 +148,7 @@ export default function DocumentOrdersPage() {
           })}
         </ul>
       )}
+      </>}
     </div>
   )
 }
