@@ -8,6 +8,7 @@ import {
   apiMarkAllNotificationsRead,
   type AppNotification,
 } from '@/lib/api'
+import { notificationHref } from '@/lib/orderRoomLogic'
 
 /**
  * The full notification history, for whichever portal mounts it.
@@ -209,7 +210,7 @@ export function NotificationsFeed({ title = 'Notifications' }: { title?: string 
                   return (
                     <li key={n.id}>
                       {n.link ? (
-                        <Link href={n.link} onClick={() => markOne(n)} className={shell}>
+                        <Link href={notificationHref(n)!} onClick={() => markOne(n)} className={shell}>
                           {body}
                         </Link>
                       ) : (

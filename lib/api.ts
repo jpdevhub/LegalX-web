@@ -1440,6 +1440,8 @@ export interface AppNotification {
   type: string
   is_read: boolean
   link: string | null
+  /** Order events carry { orderId, event, screen }: which part of the order to open. */
+  data?: Record<string, unknown> | null
   created_at: string
 }
 

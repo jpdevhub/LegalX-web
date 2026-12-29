@@ -20,6 +20,15 @@ self.addEventListener('activate', event => {
   event.waitUntil(self.clients.claim())
 })
 
+// Same mapping as notificationHref in lib/orderRoomLogic.ts; a worker cannot import it.
+const SCREEN_HASH = { order_chat: '#chat', order_call: '#chat', order_addons: '#addons', order_revision: '#revision' }
+
+function orderTarget(url, screen) {
+  if (screen === 'open_offers' && url === '/lawyer-dashboard/documents') return url + '?tab=offers'
+  if (/^\/(orders|lawyer-dashboard\/documents)\/[^/?#]+$/.test(url)) return url + (SCREEN_HASH[screen] || '')
+  return url
+}
+
 self.addEventListener('push', event => {
   let payload = {}
   try {
@@ -42,7 +51,7 @@ self.addEventListener('push', event => {
     // anything else should not sit on screen demanding attention.
     requireInteraction: isCall,
     vibrate: isCall ? [400, 200, 400, 200, 400] : undefined,
-    data: { url: payload.url || '/' },
+    data: { url: orderTarget(payload.url || '/', payload.data && payload.data.screen) },
     actions: isCall ? [{ action: 'answer', title: 'Answer' }] : undefined,
   }
 
@@ -60,10 +69,22 @@ self.addEventListener('notificationclick', event => {
   event.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
 
-    // Reuse a tab that is already open rather than piling up windows — and for
-    // a call, the tab that is already signed in is the one that can answer it.
+    // A tab already on that page is only brought forward (and scrolled by hash):
+    // reloading it would drop a call in progress.
+    const want = new URL(target, self.location.origin)
+    const there = all.find(c => new URL(c.url).pathname === want.pathname && 'focus' in c)
+    if (there) {
+      await there.focus()
+      if (want.hash && new URL(there.url).hash !== want.hash && 'navigate' in there) {
+        try { await there.navigate(want.href) } catch { /* closed */ }
+      }
+      return
+    }
+
+    // Reuse a tab that is already open rather than piling up windows — but never
+    // one in a consultation room, which navigating away would end.
     for (const client of all) {
-      if ('focus' in client) {
+      if ('focus' in client && !new URL(client.url).pathname.startsWith('/consultation/')) {
         await client.focus()
         if ('navigate' in client) {
           try { await client.navigate(target) } catch { /* cross-origin or closed */ }

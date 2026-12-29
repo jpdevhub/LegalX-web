@@ -10,6 +10,7 @@ import {
   sseUrl,
   apiGetMe,
 } from '@/lib/api'
+import { notificationHref } from '@/lib/orderRoomLogic'
 
 /**
  * Live notifications, delivered over Server-Sent Events.
@@ -112,6 +113,7 @@ export function NotificationBell({ variant = 'header' }: { variant?: 'header' | 
             type: n.type,
             is_read: false,
             link: n.link ?? null,
+            data: n.data ?? null,
             created_at: n.createdAt,
           }
           // Guard against duplicates if a reconnect replays an event.
@@ -283,7 +285,7 @@ export function NotificationBell({ variant = 'header' }: { variant?: 'header' | 
                         <li key={n.id}>
                           {n.link ? (
                             <Link
-                              href={n.link}
+                              href={notificationHref(n)!}
                               onClick={() => { markRead(n); setOpen(false) }}
                               className="flex gap-3 px-4 py-3 hover:bg-white/[0.03] transition-colors"
                             >
@@ -337,7 +339,7 @@ export function NotificationBell({ variant = 'header' }: { variant?: 'header' | 
                 <p className="text-xs text-slate-400 mt-0.5">{toast.message}</p>
                 {toast.link && (
                   <Link
-                    href={toast.link}
+                    href={notificationHref(toast)!}
                     onClick={() => setToast(null)}
                     className="inline-block mt-2 text-xs font-semibold text-[#C9A227] hover:text-white transition-colors"
                   >
