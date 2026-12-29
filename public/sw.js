@@ -75,7 +75,8 @@ self.addEventListener('notificationclick', event => {
     const there = all.find(c => new URL(c.url).pathname === want.pathname && 'focus' in c)
     if (there) {
       await there.focus()
-      if (want.hash && new URL(there.url).hash !== want.hash && 'navigate' in there) {
+      const at = new URL(there.url)
+      if ((want.search || want.hash) && at.search + at.hash !== want.search + want.hash && 'navigate' in there) {
         try { await there.navigate(want.href) } catch { /* closed */ }
       }
       return

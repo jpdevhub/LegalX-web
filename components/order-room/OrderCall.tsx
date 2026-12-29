@@ -85,6 +85,7 @@ export function OrderCall({ orderId, room, onChanged }: { orderId: string; room:
     setError(null)
     let mic: IMicrophoneAudioTrack | null = null
     let token: CallToken | null = null
+    let joined: IAgoraRTCClient | null = null
     try {
       const AgoraRTC = (await import('agora-rtc-sdk-ng')).default
       // Microphone first, so a refused permission never rings the other side.
@@ -99,6 +100,7 @@ export function OrderCall({ orderId, room, onChanged }: { orderId: string; room:
       client.on('token-privilege-will-expire', () => void renew())
       client.on('token-privilege-did-expire', () => void leave('The call ended.'))
       await client.join(token.agoraAppId, token.channel, token.token, token.uid)
+      joined = client
       await client.publish(mic)
       live.current = { callId: token.callId, client, mic }
       if (gone.current) { void leave(); return }
@@ -108,6 +110,7 @@ export function OrderCall({ orderId, room, onChanged }: { orderId: string; room:
       setState('live')
     } catch (err) {
       mic?.close()
+      await joined?.leave().catch(() => {})
       if (token) await apiEndCall(orderId, token.callId).catch(() => {})
       setState('idle')
       setError(/permission|NOT_ALLOWED|NotAllowed/i.test(message(err))
