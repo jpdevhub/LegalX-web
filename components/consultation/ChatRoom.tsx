@@ -2,7 +2,6 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import Link from 'next/link'
 import {
   apiFetch,
   apiGetMessages,
@@ -11,6 +10,7 @@ import {
   attachmentHref,
   type ChatMessage,
 } from '@/lib/api'
+import TopUpPanel from './TopUpPanel'
 
 /**
  * A text consultation.
@@ -74,6 +74,8 @@ export default function ChatRoom({
   const [startedAt, setStartedAt] = useState<string | null>(null)
   const [lowBalance, setLowBalance] = useState(false)
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
+  const [exhausted, setExhausted] = useState(false)
+  const [heldMinutes, setHeldMinutes] = useState<number | null>(null)
   const [endedAt, setEndedAt] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -94,6 +96,8 @@ export default function ChatRoom({
         setEndedAt(res.endedAt)
         setLowBalance(res.lowBalance)
         setSecondsLeft(res.secondsRemaining)
+        setExhausted(res.exhausted)
+        setHeldMinutes(res.heldMinutes ?? null)
         if (res.status === 'completed' || res.status === 'cancelled') setClosedByOther(true)
         setMessages(prev => {
           const sameLength = prev.length === res.messages.length
@@ -231,6 +235,7 @@ export default function ChatRoom({
   const fmt = `${String(mins).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`
   const cost = startedAt && feePerMinute ? Math.max(1, Math.ceil(elapsed / 60)) * feePerMinute : null
   const other = counterpartName || (viewerRole === 'lawyer' ? 'Client' : 'Your lawyer')
+  const needsTopUp = viewerRole === 'client' && (lowBalance || exhausted) && !endedAt && !closedByOther
 
   if (ended) {
     return (
@@ -309,7 +314,7 @@ export default function ChatRoom({
           <span className="text-slate-400">
             Billing starts when {viewerRole === 'lawyer' ? 'you join' : 'your lawyer joins'}
           </span>
-        ) : lowBalance && viewerRole === 'client' ? (
+        ) : needsTopUp ? (
           /* Inside the final minute. Said here, while there is still time to
              act — being cut off mid-sentence and then told is worse. */
           <span className="flex items-center gap-2 text-amber-300">
@@ -317,14 +322,10 @@ export default function ChatRoom({
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
             </svg>
             <span>
-              About {Math.max(1, Math.ceil((secondsLeft ?? 0) / 10) * 10)}s of balance left.
+              {exhausted
+                ? 'Your paid time is used up. Top up within 2 minutes to continue.'
+                : `About ${Math.max(1, Math.ceil((secondsLeft ?? 0) / 10) * 10)}s of balance left.`}
             </span>
-            <Link
-              href="/wallet"
-              className="underline font-semibold hover:text-amber-200 whitespace-nowrap"
-            >
-              Top up to continue
-            </Link>
           </span>
         ) : (
         <>
@@ -345,6 +346,12 @@ export default function ChatRoom({
         </>
         )}
       </div>
+
+      {needsTopUp && feePerMinute && heldMinutes !== null && (
+        <div className="shrink-0 flex justify-center px-4 py-2 border-b border-white/8">
+          <TopUpPanel consultationId={consultationId} feePerMinute={feePerMinute} heldMinutes={heldMinutes} onExtended={setHeldMinutes} />
+        </div>
+      )}
 
       {/* Transcript */}
       <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5">

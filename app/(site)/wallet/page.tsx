@@ -65,7 +65,7 @@ export default function WalletPage() {
   }, [router])
 
   const chosenPaise = Math.round((custom ? Number(custom) : amount) * 100)
-  const validAmount = Number.isFinite(chosenPaise) && chosenPaise >= 5000
+  const validAmount = Number.isFinite(chosenPaise) && chosenPaise >= 10000
 
   const topUp = async () => {
     if (!validAmount || busy) return
@@ -189,7 +189,7 @@ export default function WalletPage() {
             <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm">₹</span>
             <input
               type="number"
-              min={50}
+              min={100}
               value={custom}
               onChange={e => setCustom(e.target.value)}
               placeholder="500"
@@ -197,7 +197,7 @@ export default function WalletPage() {
             />
           </div>
           {custom && !validAmount && (
-            <p className="text-xs text-amber-400 mt-1.5">The smallest top-up is ₹50.</p>
+            <p className="text-xs text-amber-400 mt-1.5">The smallest top-up is ₹100.</p>
           )}
 
           {error && <p className="text-xs text-red-400 mt-3">{error}</p>}

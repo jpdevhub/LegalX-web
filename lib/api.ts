@@ -1236,18 +1236,40 @@ export async function apiGetWallet(): Promise<WalletSummary> {
   return apiFetch('/api/wallet')
 }
 
-export async function apiCreateTopupOrder(amountPaise: number): Promise<{
+/** What a top-up did for the consultation it was made for. */
+export type HoldExtension =
+  | { ok: true; minutes: number; heldPaise: number; extended: boolean }
+  | { ok: false; reason: string }
+
+export async function apiCreateTopupOrder(
+  amountPaise: number,
+  /** "Top up to keep talking": the running consultation and the total minutes wanted. */
+  extend?: { consultationId: string; toMinutes: number },
+): Promise<{
   orderId: string; amount: number; currency: string; keyId: string; testMode: boolean
 }> {
   return apiFetch('/api/wallet/topup/order', {
     method: 'POST',
-    body: JSON.stringify({ amountPaise }),
+    body: JSON.stringify({
+      amountPaise,
+      ...(extend ? { extendConsultationId: extend.consultationId, extendToMinutes: extend.toMinutes } : {}),
+    }),
+  })
+}
+
+/** Raises a consultation's paid time from money already in the wallet. */
+export async function apiExtendConsultation(
+  consultationId: string, totalMinutes: number,
+): Promise<{ ok: boolean; heldMinutes: number; heldPaise: number }> {
+  return apiFetch(`/api/consultations/${consultationId}/extend`, {
+    method: 'POST',
+    body: JSON.stringify({ totalMinutes }),
   })
 }
 
 export async function apiVerifyTopup(input: {
   razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string
-}): Promise<{ ok: boolean; walletPaise: number; alreadyCredited?: boolean }> {
+}): Promise<{ ok: boolean; walletPaise: number; alreadyCredited?: boolean; extension?: HoldExtension | null }> {
   return apiFetch('/api/wallet/topup/verify', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -1387,6 +1409,8 @@ export async function apiGetMessages(
   /** Inside the final minute — time to offer a top-up. */
   lowBalance: boolean
   exhausted: boolean
+  /** Whole minutes paid for in total, which is what an extension asks to raise. */
+  heldMinutes?: number
 }> {
   return apiFetch(`/api/consultations/${consultationId}/messages`)
 }
@@ -1474,6 +1498,12 @@ export interface AgoraSession {
   counterpartName?: string | null
   /** Rate for this consultation, so the room can show a running cost. */
   feePerMinute?: number | null
+  /** Set once both sides are there and the billing clock is running. */
+  startedAt?: string | null
+  secondsRemaining?: number
+  heldMinutes?: number
+  /** How long `token` lasts; fetch the session again before then. */
+  tokenTtlSeconds?: number
 }
 
 /**
