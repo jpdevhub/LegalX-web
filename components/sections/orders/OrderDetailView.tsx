@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { apiGetMe } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 import {
   apiApproveOrder, apiCancelOrder, apiGetDeliverables, apiGetOrder, apiRateOrder, apiRequestRevision,
   type Deliverable, type OrderDetail, type OrderTimelineEntry,
@@ -81,16 +82,13 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
     }
   }, [orderId])
 
+  const { session, retry } = useSessionCheck()
+
   useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      const me = await apiGetMe()
-      if (cancelled) return
-      if (!me) { router.replace(`/login?redirect_to=${encodeURIComponent(`/orders/${orderId}`)}`); return }
-      await load()
-    })()
-    return () => { cancelled = true }
-  }, [load, orderId, router])
+    if (session?.status === 'signed-out') router.replace(`/login?redirect_to=${encodeURIComponent(`/orders/${orderId}`)}`)
+    if (session?.status !== 'signed-in') return
+    ;(async () => { await load() })()
+  }, [session, load, orderId, router])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000)
@@ -117,6 +115,8 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   }
 
   // ── Render states ───────────────────────────────────────────────────────────
+  if (session?.status === 'unavailable') return <SessionUnavailable onRetry={retry} />
+
   if (state.status === 'loading') {
     return <Shell><div className="space-y-3" aria-busy="true" aria-label="Loading your order">{[1, 2, 3].map(i => <div key={i} className="h-28 rounded-xl bg-surface-soft dark:bg-white/5 border border-hairline dark:border-white/10 animate-pulse" />)}</div></Shell>
   }

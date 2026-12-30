@@ -4,9 +4,11 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
-  apiGetMe, apiGetWallet, apiCreateTopupOrder, apiVerifyTopup, openRazorpayCheckout, CheckoutCancelled,
+  apiGetWallet, apiCreateTopupOrder, apiVerifyTopup, openRazorpayCheckout, CheckoutCancelled,
   type WalletSummary,
 } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 
 /**
  * The client's wallet.
@@ -46,12 +48,13 @@ export default function WalletPage() {
     catch (err: unknown) { setError((err as Error)?.message || 'Could not load your wallet.') }
   }, [])
 
+  const { session, retry } = useSessionCheck()
+
   useEffect(() => {
+    if (session?.status === 'signed-out') router.replace('/login?redirect_to=/wallet')
+    if (session?.status !== 'signed-in') return
     let cancelled = false
     ;(async () => {
-      const me = await apiGetMe()
-      if (cancelled) return
-      if (!me) { router.replace('/login?redirect_to=/wallet'); return }
       try {
         const w = await apiGetWallet()
         if (!cancelled) setWallet(w)
@@ -62,7 +65,7 @@ export default function WalletPage() {
       }
     })()
     return () => { cancelled = true }
-  }, [router])
+  }, [session, router])
 
   const chosenPaise = Math.round((custom ? Number(custom) : amount) * 100)
   const validAmount = Number.isFinite(chosenPaise) && chosenPaise >= 5000
@@ -105,6 +108,8 @@ export default function WalletPage() {
       setBusy(false)
     }
   }
+
+  if (session?.status === 'unavailable') return <SessionUnavailable onRetry={retry} />
 
   if (loading) {
     return (

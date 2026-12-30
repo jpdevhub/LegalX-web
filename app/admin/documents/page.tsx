@@ -1,10 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { AlertTriangle } from 'lucide-react'
 import { apiGetAdminDocuments, type AdminServiceOrder } from '@/lib/api'
+import { DOC_STATUS_TABS, docStatusLabel } from '@/lib/adminOrders'
+import { StatusBadge } from '@/components/sections/orders/OrderBits'
 import {
-  StatusBadge, EmptyState, ErrorState, SkeletonRows, Pagination,
+  EmptyState, ErrorState, SkeletonRows, Pagination,
   formatCurrency, formatDateTime, formatAge, hoursSince,
 } from '@/components/admin/AdminUI'
 
@@ -14,21 +17,16 @@ const PAGE_SIZE = 20
 // amber inside the last 6 hours, red once past.
 const SLA_HOURS = 48
 
-const FILTERS = [
-  { id: 'active',                label: 'In Progress' },
-  { id: 'in_review',             label: 'In Review' },
-  { id: 'revision_requested',    label: 'Revisions' },
-  { id: 'pending_customer_input',label: 'Awaiting Client' },
-  { id: 'completed',             label: 'Completed' },
-  { id: 'all',                   label: 'All' },
-]
-
-function slaState(createdAt: string, done: boolean) {
-  if (done) return { label: 'Delivered', cls: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' }
+/** Null once there is nothing left to deliver against the clock. */
+function slaState(createdAt: string, status: string) {
+  if (status === 'cancelled' || status === 'refunded') return null
+  if (status === 'delivered' || status === 'completed') {
+    return { label: 'Delivered', cls: 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' }
+  }
   const elapsed = hoursSince(createdAt)
   const remaining = SLA_HOURS - elapsed
   if (remaining <= 0) {
-    return { label: `Breached by ${Math.floor(-remaining)}h`, cls: 'bg-rose-500/10 border-rose-500/25 text-rose-400' }
+    return { breached: true, label: `Breached by ${Math.floor(-remaining)}h`, cls: 'bg-rose-500/10 border-rose-500/25 text-rose-400' }
   }
   if (remaining < 6) {
     return { label: `${Math.floor(remaining)}h left`, cls: 'bg-amber-500/10 border-amber-500/25 text-amber-400' }
@@ -40,36 +38,36 @@ export default function AdminDocumentsPage() {
   const [orders, setOrders] = useState<AdminServiceOrder[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
-  const [filter, setFilter] = useState('active')
+  const [filter, setFilter] = useState<string>('new')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // Only the newest request may fill the list, or a slow tab overwrites the next one.
+  const latest = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = async () => {
+    const request = ++latest.current
     setLoading(true)
     setError(null)
     try {
-      // 'active' is the backend's default (all in-flight statuses), so it is
-      // sent as undefined rather than as a literal status value.
-      const res = await apiGetAdminDocuments({
-        status: filter === 'active' ? undefined : filter,
-        page,
-        pageSize: PAGE_SIZE,
-      })
+      const res = await apiGetAdminDocuments({ doc_status: filter, page, pageSize: PAGE_SIZE })
+      if (request !== latest.current) return
       setOrders(res.items)
       setTotal(res.total)
-    } catch (err: any) {
-      setError(err?.message || 'Could not load document orders.')
+    } catch (err) {
+      if (request !== latest.current) return
+      setError((err as Error)?.message || 'Could not load document orders.')
     } finally {
-      setLoading(false)
+      if (request === latest.current) setLoading(false)
     }
-  }, [filter, page])
+  }
 
-  useEffect(() => { load() }, [load])
-  useEffect(() => { setPage(1) }, [filter])
+  useEffect(() => { load() }, [filter, page]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const breached = orders.filter(
-    o => o.status !== 'completed' && hoursSince(o.created_at) > SLA_HOURS
-  ).length
+  // A backend without P2 ignores doc_status and sends rows that do not carry it.
+  // Its list is then not the stage the tab names, which has to be said.
+  const unfiltered = orders.some(o => o.doc_status === undefined)
+
+  const breached = orders.filter(o => slaState(o.created_at, o.doc_status ?? o.status)?.breached).length
 
   return (
     <div className="space-y-6">
@@ -91,10 +89,10 @@ export default function AdminDocumentsPage() {
       )}
 
       <div className="flex gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/8 w-full overflow-x-auto">
-        {FILTERS.map(f => (
+        {DOC_STATUS_TABS.map(f => (
           <button
             key={f.id}
-            onClick={() => setFilter(f.id)}
+            onClick={() => { setFilter(f.id); setPage(1) }}
             className={`px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${
               filter === f.id ? 'bg-[#C9A227] text-[#0A0D14]' : 'text-slate-400 hover:text-white'
             }`}
@@ -103,6 +101,13 @@ export default function AdminDocumentsPage() {
           </button>
         ))}
       </div>
+
+      {unfiltered && !loading && !error && (
+        <p role="status" className="p-3.5 rounded-xl bg-amber-500/8 border border-amber-500/25 text-xs text-amber-200/90 leading-relaxed">
+          The server does not sort orders by stage yet, so this list is the same on every tab.
+          Open an order to see its real stage.
+        </p>
+      )}
 
       {error ? (
         <ErrorState message={error} onRetry={load} />
@@ -113,10 +118,13 @@ export default function AdminDocumentsPage() {
       ) : (
         <div className="space-y-3">
           {orders.map(o => {
-            const done = o.status === 'completed'
-            const sla = slaState(o.created_at, done)
+            const sla = slaState(o.created_at, o.doc_status ?? o.status)
             return (
-              <div key={o.id} className="rounded-xl bg-white/[0.03] border border-white/8 p-4">
+              <Link
+                key={o.id}
+                href={`/admin/documents/${o.id}`}
+                className="block rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/8 p-4 transition-colors"
+              >
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
                     <p className="text-base font-semibold text-white">
@@ -132,10 +140,12 @@ export default function AdminDocumentsPage() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <StatusBadge status={o.status} />
-                    <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${sla.cls}`}>
-                      {sla.label}
-                    </span>
+                    {o.doc_status && <StatusBadge status={o.doc_status} dark label={docStatusLabel(o.doc_status)} />}
+                    {sla && (
+                      <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${sla.cls}`}>
+                        {sla.label}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -148,19 +158,13 @@ export default function AdminDocumentsPage() {
                   )}
                 </div>
 
-                {o.status === 'revision_requested' && (
-                  <p className="mt-3 text-xs text-amber-400 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20">
-                    Client has requested revisions — check the revision count against the 3-revision cap.
-                  </p>
-                )}
-
                 {o.customer_notes && (
                   <p className="mt-3 text-xs text-slate-400 p-2.5 rounded-lg bg-white/[0.03] border border-white/8">
                     <span className="font-semibold text-slate-300">Client notes: </span>
                     {o.customer_notes}
                   </p>
                 )}
-              </div>
+              </Link>
             )
           })}
         </div>

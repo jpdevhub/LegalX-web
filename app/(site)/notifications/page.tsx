@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { apiGetMe } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 import { NotificationsFeed } from '@/components/notifications/NotificationsFeed'
 
 /**
@@ -13,21 +14,17 @@ import { NotificationsFeed } from '@/components/notifications/NotificationsFeed'
  */
 export default function ClientNotificationsPage() {
   const router = useRouter()
-  const [ready, setReady] = useState(false)
+  const { session, retry } = useSessionCheck()
 
   useEffect(() => {
-    let cancelled = false
-    apiGetMe().then(me => {
-      if (cancelled) return
-      if (!me) router.replace('/login?redirect_to=/notifications')
-      else setReady(true)
-    })
-    return () => { cancelled = true }
-  }, [router])
+    if (session?.status === 'signed-out') router.replace('/login?redirect_to=/notifications')
+  }, [session, router])
+
+  if (session?.status === 'unavailable') return <SessionUnavailable onRetry={retry} />
 
   return (
     <div className="min-h-screen bg-[#080B12] px-5 md:px-16 py-12">
-      {ready ? (
+      {session?.status === 'signed-in' ? (
         <NotificationsFeed />
       ) : (
         <div className="flex items-center gap-3 text-sm text-slate-400">

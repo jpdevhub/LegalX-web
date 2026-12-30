@@ -1,10 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Download, Play, AlertTriangle } from 'lucide-react'
+import { Download, Play, AlertTriangle, Landmark } from 'lucide-react'
 import {
-  apiGetPayouts, apiGeneratePayouts, apiHoldPayout, apiSetPayoutStatus,
-  type AdminPayout,
+  apiGetPayouts, apiGeneratePayouts, apiHoldPayout, apiSetPayoutStatus, apiGetPayoutBank,
+  type AdminPayout, type PayoutBankDetails,
 } from '@/lib/api'
 import {
   StatusBadge, Modal, ReasonModal, EmptyState, ErrorState, SkeletonRows,
@@ -47,6 +47,10 @@ export default function AdminPayoutsPage() {
   const [error, setError] = useState<string | null>(null)
 
   const [holdTarget, setHoldTarget] = useState<AdminPayout | null>(null)
+  // First the reason is asked for, then the details are fetched and shown. They
+  // are dropped as soon as the modal closes.
+  const [bankTarget, setBankTarget] = useState<AdminPayout | null>(null)
+  const [bankDetails, setBankDetails] = useState<PayoutBankDetails | null>(null)
   const [showGenerate, setShowGenerate] = useState(false)
   const [period, setPeriod] = useState(defaultPeriod)
   const [genBusy, setGenBusy] = useState(false)
@@ -220,7 +224,7 @@ export default function AdminPayoutsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap gap-1.5">
                         {p.status !== 'paid' && p.status !== 'held' && (
                           <>
                             <button
@@ -249,8 +253,14 @@ export default function AdminPayoutsPage() {
                           </button>
                         )}
                         {p.status === 'paid' && (
-                          <span className="text-xs text-slate-600">Settled</span>
+                          <span className="self-center text-xs text-slate-600">Settled</span>
                         )}
+                        <button
+                          onClick={() => setBankTarget(p)}
+                          className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+                        >
+                          <Landmark size={13} /> Show bank details
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -313,6 +323,12 @@ export default function AdminPayoutsPage() {
                     </button>
                   )}
                 </div>
+                <button
+                  onClick={() => setBankTarget(p)}
+                  className="mt-2 w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 text-slate-200 text-xs font-semibold transition-colors"
+                >
+                  <Landmark size={13} /> Show bank details
+                </button>
               </div>
             ))}
           </div>
@@ -386,6 +402,44 @@ export default function AdminPayoutsPage() {
           await load()
         }}
       />
+
+      <ReasonModal
+        open={!!bankTarget}
+        title={`Bank details — ${bankTarget?.lawyer_name ?? ''}`}
+        label="Reason for viewing"
+        placeholder="e.g. Sending the November payout by NEFT."
+        confirmLabel="Show details"
+        minLength={5}
+        onCancel={() => setBankTarget(null)}
+        onConfirm={async reason => {
+          if (!bankTarget) return
+          setBankDetails(await apiGetPayoutBank(bankTarget.id, reason))
+          setBankTarget(null)
+        }}
+      />
+
+      <Modal open={!!bankDetails} title="Bank details" onClose={() => setBankDetails(null)}>
+        {bankDetails && (
+          <>
+            <dl className="rounded-lg border border-white/10 divide-y divide-white/5">
+              {[
+                ['Account holder', bankDetails.bank.beneficiary],
+                ['Account number', bankDetails.bank.accountNumber],
+                ['IFSC', bankDetails.bank.ifsc],
+                ['Bank', bankDetails.bank.bankName],
+                ['Net payout', formatCurrency(bankDetails.payout.netAmount)],
+                ['Period', `${formatDate(bankDetails.payout.periodStart)} — ${formatDate(bankDetails.payout.periodEnd)}`],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-4 px-3.5 py-2.5">
+                  <dt className="text-xs text-slate-400 shrink-0">{label}</dt>
+                  <dd className="text-sm font-semibold text-white text-right break-all select-all tabular-nums">{value || '—'}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 text-xs text-slate-500">Each view is recorded in the audit log.</p>
+          </>
+        )}
+      </Modal>
 
       <Toast message={toast?.msg ?? null} tone={toast?.tone} onDone={() => setToast(null)} />
     </div>

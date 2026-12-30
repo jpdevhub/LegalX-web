@@ -302,3 +302,30 @@ export function newRequestId(): string {
   const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
+
+// ── Admin: act on an order ────────────────────────────────────────────────────
+
+export type AdminRefund =
+  | { ok: true; method: string; amountPaise: number; bonusPaise: number; addonsPaise?: number; duplicate?: boolean }
+  | { ok: false; error: string }
+
+/** Cancels and refunds in full. The cancellation can stand while `refund.ok` is false. */
+export async function apiAdminCancelOrder(id: string): Promise<{ ok: true; refund: AdminRefund }> {
+  return apiFetch(`/api/admin/orders/${id}/cancel`, { method: 'POST' })
+}
+
+/** Without `amountPaise` the server returns everything not yet refunded. */
+export async function apiAdminRefundOrder(
+  id: string,
+  body: { method: RefundMethod; reason: string; amountPaise?: number },
+): Promise<{ ok: true; refund: AdminRefund }> {
+  return apiFetch(`/api/admin/orders/${id}/refund`, { method: 'POST', body: JSON.stringify(body) })
+}
+
+export async function apiAdminReassignOrder(id: string, lawyerId: string): Promise<void> {
+  await apiFetch(`/api/admin/orders/${id}/reassign`, { method: 'POST', body: JSON.stringify({ lawyerId }) })
+}
+
+export async function apiAdminReleaseEarning(id: string): Promise<void> {
+  await apiFetch(`/api/admin/orders/${id}/release-earning`, { method: 'POST' })
+}

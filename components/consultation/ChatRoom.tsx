@@ -4,13 +4,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
-  apiFetch,
+  apiEndConsultation,
   apiGetMessages,
   apiSendMessage,
   apiUploadChatAttachment,
   attachmentHref,
   type ChatMessage,
 } from '@/lib/api'
+import { estimateCostPaise } from '@/lib/consultationCost'
+import { formatPaise } from '@/lib/orderLogic'
 
 /**
  * A text consultation.
@@ -76,6 +78,8 @@ export default function ChatRoom({
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
   const [endedAt, setEndedAt] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  // The server's own figure, once it has settled the charge.
+  const [chargedPaise, setChargedPaise] = useState<number | null>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const atBottomRef = useRef(true)
@@ -94,6 +98,7 @@ export default function ChatRoom({
         setEndedAt(res.endedAt)
         setLowBalance(res.lowBalance)
         setSecondsLeft(res.secondsRemaining)
+        if (res.charged_paise != null) setChargedPaise(res.charged_paise)
         if (res.status === 'completed' || res.status === 'cancelled') setClosedByOther(true)
         setMessages(prev => {
           const sameLength = prev.length === res.messages.length
@@ -215,8 +220,10 @@ export default function ChatRoom({
 
   const endChat = async () => {
     setEnded(true)
-    try { await apiFetch(`/api/consultations/${consultationId}/end`, { method: 'POST' }) }
-    catch { /* settled by the backstop either way */ }
+    try {
+      const settled = await apiEndConsultation(consultationId)
+      if (settled.creditsChargedPaise != null) setChargedPaise(settled.creditsChargedPaise)
+    } catch { /* settled by the backstop either way */ }
   }
 
   const exitHref = viewerRole === 'lawyer' ? '/lawyer-dashboard/consultations' : '/talk-to-lawyer'
@@ -229,7 +236,9 @@ export default function ChatRoom({
     : 0
   const mins = Math.floor(elapsed / 60)
   const fmt = `${String(mins).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`
-  const cost = startedAt && feePerMinute ? Math.max(1, Math.ceil(elapsed / 60)) * feePerMinute : null
+  // What the server charged when it has said so, otherwise an estimate, which the
+  // screen must not call final.
+  const costPaise = chargedPaise ?? (startedAt && feePerMinute ? estimateCostPaise(elapsed, feePerMinute) : null)
   const other = counterpartName || (viewerRole === 'lawyer' ? 'Client' : 'Your lawyer')
 
   if (ended) {
@@ -244,7 +253,9 @@ export default function ChatRoom({
           <h2 className="text-2xl font-bold text-white mb-2">Consultation ended</h2>
           <p className="text-slate-400 text-sm mb-1">
             Duration <span className="text-white font-medium tabular-nums">{fmt}</span>
-            {cost !== null && <> · Charged <span className="text-white font-medium">₹{cost}</span></>}
+            {costPaise !== null && (
+              <> · {chargedPaise !== null ? 'Charged' : 'Estimated cost'} <span className="text-white font-medium">{formatPaise(costPaise)}</span></>
+            )}
           </p>
           <p className="text-slate-500 text-xs mb-8">
             The full conversation and any documents stay saved to this consultation.
@@ -334,13 +345,13 @@ export default function ChatRoom({
           </svg>
           {fmt}
         </span>
-        {cost !== null && (
+        {costPaise !== null && (
           <span className="text-slate-400">
-            Cost <span className="text-white font-semibold tabular-nums">₹{cost}</span>
+            Cost <span className="text-white font-semibold tabular-nums">{formatPaise(costPaise)}</span>
           </span>
         )}
         {(closedByOther || endedAt) && (
-          <span className="ml-auto text-slate-500">Final</span>
+          <span className="ml-auto text-slate-500">{chargedPaise !== null ? 'Final' : 'Estimate'}</span>
         )}
         </>
         )}

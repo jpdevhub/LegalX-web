@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { apiGetMe } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 import { apiListOrders, safeLocalStore, type OrderSummary } from '@/lib/orders'
 import { acceptCountdown, formatPaise, loadPendingPayment, toLoadState, type LoadState, type PendingRecord } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
@@ -28,24 +29,28 @@ export default function OrdersPage() {
   const [attempt, setAttempt] = useState(0)
   const load = useCallback(() => { setState({ status: 'loading' }); setAttempt(a => a + 1) }, [])
 
+  const { session, retry } = useSessionCheck()
+
   useEffect(() => {
+    if (session?.status === 'signed-out') router.replace('/login?redirect_to=/orders')
+    if (session?.status !== 'signed-in') return
+    const me = session.user
     let cancelled = false
     ;(async () => {
-      const me = await apiGetMe()
-      if (cancelled) return
-      if (!me) { router.replace('/login?redirect_to=/orders'); return }
       setPendingPay(loadPendingPayment(safeLocalStore(), me.id))
       const next = await toLoadState(() => apiListOrders())
       if (!cancelled) setState(next)
     })()
     return () => { cancelled = true }
-  }, [router, attempt])
+  }, [session, router, attempt])
 
   // Keeps the "time left" labels honest without refetching.
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(t)
   }, [])
+
+  if (session?.status === 'unavailable') return <SessionUnavailable onRetry={retry} />
 
   return (
     <div className="bg-white dark:bg-[#0d0d0d] min-h-screen">

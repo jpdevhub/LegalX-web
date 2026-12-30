@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { apiGetLawyerSettings, apiUpdateLawyerSettings, apiUploadLawyerDoc, apiGetMe, type LawyerSettings } from '@/lib/api'
 
 const COURTS = ['Supreme Court', 'High Court', 'District Court', 'Family Court', 'Consumer Forum', 'Tribunal', 'Sessions Court']
@@ -329,6 +330,10 @@ export default function SettingsPage() {
             </Field>
           </div>
         </Section>
+
+        <div className="px-1">
+          <Link href="/account/delete" className="text-sm text-rose-400 hover:underline">Delete account</Link>
+        </div>
       </div>
 
       {/* Sticky save on mobile */}

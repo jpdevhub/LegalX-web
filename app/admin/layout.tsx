@@ -9,7 +9,9 @@ import {
   LayoutDashboard, Users, UserCircle, Wallet, ShieldAlert,
   FileText, BarChart3, Newspaper, ScrollText, Zap, Scale, LogOut, Menu, X, UserCog, Bell,
 } from 'lucide-react'
-import { apiLogout, apiGetMe, apiGetAdminStats, SESSION_EXPIRED_EVENT, type AuthUser } from '@/lib/api'
+import { apiLogout, apiGetAdminStats, SESSION_EXPIRED_EVENT } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 
 const NAV_ITEMS = [
   { label: 'Dashboard', href: '/admin',               icon: LayoutDashboard },
@@ -29,8 +31,6 @@ const NAV_ITEMS = [
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
-  const [user, setUser] = useState<AuthUser | null>(null)
-  const [checking, setChecking] = useState(true)
   const [pendingCount, setPendingCount] = useState(0)
 
   const pathname = usePathname()
@@ -38,24 +38,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   // Role gate. The backend enforces admin on every /api/admin route, so this is
   // about not rendering a portal the user can't use — not the security boundary.
+  const { session, retry } = useSessionCheck()
+  const user = session?.status === 'signed-in' && session.user.role === 'admin' ? session.user : null
+  const checking = !user
+
   useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      const me = await apiGetMe()
-      if (cancelled) return
-      if (!me) {
-        router.replace('/login?redirect_to=/admin')
-        return
-      }
-      if (me.role !== 'admin') {
-        router.replace('/')
-        return
-      }
-      setUser(me)
-      setChecking(false)
-    })()
-    return () => { cancelled = true }
-  }, [router])
+    if (session?.status === 'signed-out') router.replace('/login?redirect_to=/admin')
+    else if (session?.status === 'signed-in' && session.user.role !== 'admin') router.replace('/')
+  }, [session, router])
 
   // The check above runs once. Without this, a session expiring an hour later
   // left the portal on screen looking functional while everything 401'd.
@@ -88,6 +78,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     await apiLogout()
     router.push('/login')
   }
+
+  if (session?.status === 'unavailable') return <SessionUnavailable fullScreen onRetry={retry} />
 
   if (checking) {
     return (
