@@ -38,7 +38,6 @@ function ConsultCard({ c, onComplete, onJoin }: {
   onJoin: (id: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  const [note, setNote]         = useState(c.postCallNote ?? '')
   const [saving, setSaving]     = useState(false)
 
   const date = c.scheduledAt
@@ -122,20 +121,24 @@ function ConsultCard({ c, onComplete, onJoin }: {
               {(c.status === 'completed' || c.status === 'active') && (
                 <div>
                   <p className="text-slate-500 text-xs font-semibold uppercase tracking-wide mb-1.5">Post-Call Notes</p>
-                  <textarea
-                    value={note}
-                    onChange={e => setNote(e.target.value)}
-                    placeholder="Add notes, recommendations, or a summary for this client…"
-                    rows={4}
-                    className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-slate-300 text-sm placeholder:text-slate-600 focus:outline-none focus:border-[#C9A227]/50 resize-none"
-                  />
+                  {/* The backend has nowhere to store a note yet. An editable box
+                      here took what a lawyer typed and dropped it. */}
+                  <div title="Notes feature coming soon">
+                    <textarea
+                      disabled
+                      aria-label="Post-call notes"
+                      placeholder="Notes feature coming soon"
+                      rows={2}
+                      className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-slate-300 text-sm placeholder:text-slate-500 resize-none cursor-not-allowed opacity-70"
+                    />
+                  </div>
                   {c.status === 'active' && (
                     <button
                       onClick={handleComplete}
                       disabled={saving}
                       className="mt-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-bold transition-colors"
                     >
-                      {saving ? 'Saving…' : 'Save & Mark Complete'}
+                      {saving ? 'Saving…' : 'Mark Complete'}
                     </button>
                   )}
                 </div>
