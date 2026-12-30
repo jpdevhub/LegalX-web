@@ -460,7 +460,16 @@ export async function apiGetMe(options: { fresh?: boolean } = {}): Promise<AuthU
 // ── Lawyers ───────────────────────────────────────────────────────────────────
 
 export interface LawyerFee { chat: number; voice: number; video: number }
-export interface LawyerReview { author: string; rating: number; text: string; date: string }
+/**
+ * A rating on a lawyer's public profile. The backend sends no client name, so
+ * the page shows none.
+ */
+export interface LawyerReview {
+  rating: number
+  comment?: string | null
+  source: 'consultation' | 'order'
+  createdAt?: string | null
+}
 export interface LawyerEducation { degree: string; institution: string; year: number }
 
 export interface ApiLawyer {

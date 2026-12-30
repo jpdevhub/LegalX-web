@@ -1,27 +1,19 @@
 import type { NextConfig } from 'next'
+import { requireBackendUrl } from './lib/backendUrl'
 
-// BACKEND_URL: server-side only (no NEXT_PUBLIC_ prefix)
-// Next.js rewrites() run server-side and read this at request-time, not build-time.
-// Set this in Vercel → Environment Variables as: BACKEND_URL = https://legalx-backend-gl4b.onrender.com
+// BACKEND_URL: server-side only (no NEXT_PUBLIC_ prefix), used by the rewrites.
+// NEXT_PUBLIC_BACKEND_URL: also readable in the browser bundle, used for the CSP.
+// Set both on Vercel → Environment Variables, to the same value.
 //
-// NEXT_PUBLIC_BACKEND_URL: client-side CSP header generation (build-time)
-// Set this in Vercel too, same value.
-// Production Render URL — used if env vars are not set on Vercel.
-// ALWAYS set BACKEND_URL on Vercel → https://legalx-backend-gl4b.onrender.com
-const RENDER_BACKEND = 'https://legalx-backend-gl4b.onrender.com'
+// With neither set the build stops here rather than falling back to a guessed
+// host. A failed build leaves the previous deployment serving.
 const isDev = process.env.NODE_ENV === 'development'
+const backendUrl = requireBackendUrl(process.env.BACKEND_URL, process.env.NEXT_PUBLIC_BACKEND_URL)
 
-const backendUrl = process.env.BACKEND_URL
-  || process.env.NEXT_PUBLIC_BACKEND_URL
-  || (isDev ? 'http://localhost:4000' : RENDER_BACKEND)
-
-// Build CSP dynamically so the Render backend host is always in connect-src
-const cspBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL
-  || process.env.BACKEND_URL
-  || (isDev ? 'http://localhost:4000' : RENDER_BACKEND)
-const backendHost = cspBackendUrl.startsWith('http')
-  ? new URL(cspBackendUrl).origin
-  : cspBackendUrl
+// Build CSP dynamically so the backend host is always in connect-src
+const backendHost = new URL(
+  requireBackendUrl(process.env.NEXT_PUBLIC_BACKEND_URL, process.env.BACKEND_URL)
+).origin
 
 // vercel.live is deliberately absent. Allowing it let the Vercel Toolbar inject
 // itself into production pages — that is where the Vercel mark in the corner
@@ -46,14 +38,34 @@ const backendHost = cspBackendUrl.startsWith('http')
  */
 const RAZORPAY = 'https://*.razorpay.com https://*.rzp.io'
 
+/**
+ * Agora's SDK is bundled from npm, so it needs no script host, only connections.
+ *
+ * It uses two domains: sd-rtn.com is the fallback when agora.io is unreachable.
+ * The `:*` matters, because its gateways listen on ports other than 443 and a
+ * host written without a port only matches the default one.
+ */
+const AGORA = 'https://*.agora.io:* wss://*.agora.io:* https://*.sd-rtn.com:* wss://*.sd-rtn.com:*'
+
+/**
+ * 'unsafe-inline' has to stay for scripts. Next writes each page's data into
+ * inline <script> tags, and without them no page becomes interactive. The
+ * alternative is a nonce per request, which would stop every page from being
+ * prerendered.
+ *
+ * 'unsafe-eval' is only for `next dev`, where React uses it to rebuild server
+ * stack traces.
+ */
 const cspHeader = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-eval' 'unsafe-inline' ${RAZORPAY} https://js.stripe.com https://cdn.jsdelivr.net https://cdn.agora.io`,
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} ${RAZORPAY}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: https: blob:",
-  `connect-src 'self' ${backendHost} ${RAZORPAY} https://*.supabase.co https://*.resend.com wss://*.supabase.co https://*.agora.io wss://*.agora.io`,
-  `frame-src 'self' ${RAZORPAY} https://js.stripe.com`,
+  `connect-src 'self' ${backendHost} ${RAZORPAY} https://*.supabase.co https://*.resend.com wss://*.supabase.co ${AGORA}`,
+  `frame-src 'self' ${RAZORPAY}`,
+  // Agora runs its timers in a worker it builds from a blob.
+  "worker-src 'self' blob:",
   "media-src 'self' blob:",
   "manifest-src 'self'",
   "frame-ancestors 'none'",

@@ -45,7 +45,7 @@ export default function GrievanceOfficerPage() {
             <p>
               In accordance with the Information Technology Act, 2000 and the Information Technology
               (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021, the name and contact
-              details of the Grievance Officer for LegalX Technologies Pvt. Ltd. are published below.
+              details of the Grievance Officer for LegalXOnline Private Limited are published below.
             </p>
           </section>
 

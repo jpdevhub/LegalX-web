@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect } from 'react'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import { apiGetLawyers, type ApiLawyer } from '@/lib/api'
+import { DEFAULT_LAWYER_SORT, sortDirectory, type DirectorySort } from '@/lib/lawyerSort'
 import { ConsultIcon, SearchIcon } from '@/components/ui/ConsultIcons'
 
 const SPECIALIZATIONS = [
@@ -130,7 +131,7 @@ export default function TalkToLawyerPage() {
   const [search, setSearch]           = useState('')
   const [selectedSpec, setSelectedSpec] = useState('All')
   const [onlineOnly, setOnlineOnly]   = useState(false)
-  const [sortBy, setSortBy]           = useState<'rating' | 'experience' | 'price'>('rating')
+  const [sortBy, setSortBy]           = useState<DirectorySort>(DEFAULT_LAWYER_SORT)
   // The filter panel is a full-height column on desktop, but on a phone it sat
   // above the results and pushed every lawyer below the fold. Collapsed by
   // default there, always open from lg up.
@@ -192,12 +193,7 @@ export default function TalkToLawyerPage() {
       list = list.filter((l) => l.online)
     }
 
-    return [...list].sort((a, b) => {
-      if (sortBy === 'rating')     return b.rating - a.rating
-      if (sortBy === 'experience') return b.experience - a.experience
-      if (sortBy === 'price')      return a.fees.chat - b.fees.chat
-      return 0
-    })
+    return sortDirectory(list, sortBy)
   }, [lawyers, search, selectedSpec, onlineOnly, sortBy])
 
   return (
@@ -401,6 +397,7 @@ export default function TalkToLawyerPage() {
                 <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2">Sort By</p>
                 <div className="space-y-0.5">
                   {([
+                    { v: 'online', l: 'Online First' },
                     { v: 'rating', l: 'Highest Rated' },
                     { v: 'experience', l: 'Most Experienced' },
                     { v: 'price', l: 'Lowest Price' },

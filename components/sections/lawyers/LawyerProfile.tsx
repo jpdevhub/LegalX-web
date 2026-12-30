@@ -286,18 +286,30 @@ export function LawyerProfile({ lawyer }: { lawyer: Lawyer }) {
                         <div className="flex items-start justify-between gap-3 mb-2">
                           <div className="flex items-center gap-2.5">
                             <div className="w-7 h-7 rounded-sm bg-white/5 border border-white/8 flex items-center justify-center text-[12px] font-semibold text-white">
-                              {review.author[0]}
+                              C
                             </div>
                             <div>
-                              <div className="text-body-sm font-semibold text-white">{review.author}</div>
-                              <div className="text-[11px] text-slate-500">
-                                {new Date(review.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className="text-body-sm font-semibold text-white">Client</span>
+                                {/* Both sources are work done on the platform. */}
+                                {(review.source === 'order' || review.source === 'consultation') && (
+                                  <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-sm">
+                                    Verified client
+                                  </span>
+                                )}
                               </div>
+                              {review.createdAt && (
+                                <div className="text-[11px] text-slate-500">
+                                  {new Date(review.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                </div>
+                              )}
                             </div>
                           </div>
                           <Stars rating={review.rating} />
                         </div>
-                        <p className="text-body-sm text-slate-400 leading-relaxed">&ldquo;{review.text}&rdquo;</p>
+                        {review.comment?.trim() && (
+                          <p className="text-body-sm text-slate-400 leading-relaxed">&ldquo;{review.comment.trim()}&rdquo;</p>
+                        )}
                       </div>
                     ))}
                   </div>

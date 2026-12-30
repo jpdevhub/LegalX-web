@@ -142,7 +142,7 @@ export function Footer() {
         {/* Bottom bar */}
         <div className="border-t border-hairline dark:border-hairline-dark pt-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-body-sm text-muted dark:text-slate-500 text-center sm:text-left">
-            © {new Date().getFullYear()} LegalX Technologies Pvt. Ltd. All rights reserved.
+            © {new Date().getFullYear()} LegalXOnline Private Limited All rights reserved.
           </p>
 
           {/* Trust badges */}

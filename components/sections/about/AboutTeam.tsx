@@ -7,7 +7,7 @@ const FOUNDERS = [
   {
     name: 'Prince Kumar',
     role: 'Co-Founder & CEO',
-    photo: '/PrinceKumar.png',
+    photo: '/PrinceKumar.webp',
     objectPosition: 'center top',
     bio: 'Passionate technology entrepreneur committed to solving real-world legal challenges through innovation. Prince built LegalX from the ground up with a vision to make professional legal services accessible and affordable to every Indian.',
     achievements: [
@@ -33,7 +33,7 @@ const FOUNDERS = [
   {
     name: 'Raj Priya Singh',
     role: 'Co-Founder & CTO',
-    photo: '/RajPriya.png',
+    photo: '/RajPriya.webp',
     objectPosition: '50% 25%',
     bio: 'Technology leader driving the engineering vision behind LegalX. Raj focuses on building secure, scalable systems that make complex legal workflows simple and accessible for individuals and businesses across India.',
     achievements: [
