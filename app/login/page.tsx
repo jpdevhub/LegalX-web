@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import { apiLogin, apiGetLawyerMe } from '@/lib/api'
+import { safeRedirectPath } from '@/lib/safeRedirect'
 import { LXLogoMark } from '@/components/ui/LXLogo'
 
 function LoginForm() {
@@ -15,7 +16,7 @@ function LoginForm() {
 
   const router       = useRouter()
   const searchParams = useSearchParams()
-  const redirectTo   = searchParams.get('redirect_to') || '/'
+  const redirectTo   = safeRedirectPath(searchParams.get('redirect_to'))
   const message      = searchParams.get('message')
   const mountedRef   = useRef(true)
 
