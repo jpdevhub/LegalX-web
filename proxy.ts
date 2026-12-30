@@ -1,9 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { isGone } from '@/lib/gonePaths'
+import { checkSession, visitorIp, type SessionRole as Role } from '@/lib/sessionCheck'
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:4000'
-
-type Role = 'client' | 'lawyer' | 'admin'
 
 /**
  * Route protection map. Each entry guards a path prefix and lists the roles
@@ -94,6 +93,36 @@ function redirectToLogin(request: NextRequest, pathname: string) {
   return NextResponse.redirect(loginUrl)
 }
 
+/**
+ * The backend gave no verdict, so neither the page nor the login form is right:
+ * the role was never checked, and the session may be perfectly good. Answers 503
+ * at the same URL, so trying again needs no more than a reload.
+ */
+function unavailableResponse(): NextResponse {
+  return new NextResponse(
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Temporarily unavailable | LegalXOnline</title></head>' +
+    '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0F1115;color:#fff;font-family:system-ui,sans-serif">' +
+    '<main style="max-width:26rem;padding:1.5rem;text-align:center">' +
+    '<h1 style="font-size:1.5rem">Temporarily unavailable</h1>' +
+    '<p style="line-height:1.6">We could not load this page just now. You have not been signed out. Please try again in a moment.</p>' +
+    // An empty href is this same URL, query included.
+    '<p><a href="" style="display:inline-block;padding:.75rem 1.5rem;border-radius:.5rem;background:#D4AF37;color:#0F1115;font-weight:600;text-decoration:none">Try again</a></p>' +
+    '<p><a href="/" style="color:#D4AF37">Go to the home page</a></p>' +
+    '</main></body></html>',
+    {
+      status: 503,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'retry-after': '30',
+        'x-robots-tag': 'noindex',
+      },
+    }
+  )
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
@@ -107,83 +136,40 @@ export async function proxy(request: NextRequest) {
 
   const allowedRoles: Role[] = guard ? guard.roles : ['client']
 
-  const accessToken = request.cookies.get('lx_access_token')?.value
-  const refreshToken = request.cookies.get('lx_refresh_token')?.value
+  const session = await checkSession(BACKEND_URL, {
+    accessToken: request.cookies.get('lx_access_token')?.value,
+    refreshToken: request.cookies.get('lx_refresh_token')?.value,
+    visitorIp: visitorIp(request.headers),
+  })
 
-  // Only truly anonymous if BOTH are gone. Bailing on a missing access token
-  // alone stranded users whose access cookie had expired while a perfectly
-  // valid refresh token sat unused beside it.
-  if (!accessToken && !refreshToken) return redirectToLogin(request, pathname)
-
-  try {
-    let authRes: Response
-    if (accessToken) {
-      // Ask the backend to validate the token — it uses Supabase service_role internally
-      authRes = await fetch(`${BACKEND_URL}/api/auth/me`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        // Short timeout so invalid sessions don't hang the page
-        signal: AbortSignal.timeout(3000),
-      })
-    } else {
-      // No access token, but a refresh token exists — go straight to refresh.
-      authRes = new Response(null, { status: 401 })
-    }
-    // Access tokens expire hourly. Before bouncing someone to login, spend the
-    // refresh cookie — otherwise navigating after an hour idle looks like the
-    // session broke, even though the refresh token is still valid for 30 days.
-    let refreshedCookies: string[] = []
-    if (!authRes.ok && refreshToken) {
-      const refreshRes = await fetch(`${BACKEND_URL}/api/auth/refresh`, {
-        method: 'POST',
-        headers: { Cookie: `lx_refresh_token=${refreshToken}` },
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => null)
-
-      if (refreshRes?.ok) {
-        // Carry the rotated cookies back to the browser, or the next request
-        // arrives with the same expired token and refreshes all over again.
-        refreshedCookies = refreshRes.headers.getSetCookie?.() ?? []
-        authRes = refreshRes
-      }
-    }
-
-    if (!authRes.ok) {
-      // Genuinely signed out → back to login, and clear the stale cookies
-      const response = redirectToLogin(request, pathname)
-      response.cookies.delete('lx_access_token')
-      response.cookies.delete('lx_refresh_token')
-      return response
-    }
-
-    const body = await authRes.json().catch(() => null)
-    const role = body?.user?.role as Role | undefined
-
-    if (!role) return redirectToLogin(request, pathname)
-
-    if (!allowedRoles.includes(role)) {
-      // Signed in, wrong role. Send them to their own home rather than to
-      // login, which would look like the session had broken.
-      const homeUrl = request.nextUrl.clone()
-      homeUrl.pathname = HOME_FOR_ROLE[role] ?? '/'
-      homeUrl.search = ''
-      return withRefreshedCookies(NextResponse.redirect(homeUrl), refreshedCookies)
-    }
-
-    return withRefreshedCookies(NextResponse.next(), refreshedCookies)
-  } catch {
-    // Backend unreachable — fail open in dev, fail closed in production
-    if (process.env.NODE_ENV === 'production') {
-      return redirectToLogin(request, pathname)
-    }
-    // Dev: let through so the UI is testable without a running backend
-    return NextResponse.next()
+  if (session.status === 'signed-out') {
+    // Genuinely signed out → back to login, and clear the stale cookies
+    const response = redirectToLogin(request, pathname)
+    response.cookies.delete('lx_access_token')
+    response.cookies.delete('lx_refresh_token')
+    return response
   }
+
+  if (session.status === 'unavailable') {
+    // Dev: let through so the UI is testable without a running backend
+    const response = process.env.NODE_ENV === 'development' ? NextResponse.next() : unavailableResponse()
+    return withRefreshedCookies(response, session.cookies)
+  }
+
+  if (!allowedRoles.includes(session.role)) {
+    // Signed in, wrong role. Send them to their own home rather than to
+    // login, which would look like the session had broken.
+    const homeUrl = request.nextUrl.clone()
+    homeUrl.pathname = HOME_FOR_ROLE[session.role] ?? '/'
+    homeUrl.search = ''
+    return withRefreshedCookies(NextResponse.redirect(homeUrl), session.cookies)
+  }
+
+  return withRefreshedCookies(NextResponse.next(), session.cookies)
 }
 
+// Link prefetches are deliberately not excluded. A prefetched page can be shown
+// on click without another request, so skipping them would skip the role check.
 export const config = {
   matcher: [
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
