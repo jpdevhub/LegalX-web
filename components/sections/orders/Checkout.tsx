@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import type { LegalDocument } from '@/lib/documents'
 import { govtDutyNote } from '@/lib/documents'
 import {
-  apiGetMe, apiGetWallet, openRazorpayCheckout, CheckoutCancelled, type WalletSummary,
+  apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled, type WalletSummary,
 } from '@/lib/api'
 import {
   apiGetConfig, apiGetServiceLawyers, apiPostOrder, apiVerifyOrderPayment,
@@ -138,12 +138,17 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const me = await apiGetMe()
+      const session = await apiCheckSession()
       if (cancelled) return
-      if (!me) {
+      if (session.status === 'unavailable') {
+        setLawyerState({ status: 'error', message: 'The service is temporarily unavailable. You have not been signed out. Please try again in a moment.' })
+        return
+      }
+      if (session.status === 'signed-out') {
         router.replace(`/login?redirect_to=${encodeURIComponent(`/checkout/${doc.slug}?lawyer=${lawyerId}`)}`)
         return
       }
+      const me = session.user
       if (me.role !== 'client') { router.replace('/'); return }
       setUserId(me.id)
 

@@ -1,9 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Search, Trash2, AlertTriangle, Unlink } from 'lucide-react'
+import { Search, Trash2, AlertTriangle, Unlink, Ban, RotateCcw } from 'lucide-react'
 import {
   apiGetAdminAccounts, apiGetOrphanAccounts, apiGetAccountImpact, apiDeleteAccount,
+  apiSetAccountStatus, isEndpointMissing,
   type AdminAccount, type AccountImpact,
 } from '@/lib/api'
 import {
@@ -48,6 +49,9 @@ export default function AdminAccountsPage() {
   const [orphansOnly, setOrphansOnly] = useState(false)
   const [orphanTruncated, setOrphanTruncated] = useState(false)
 
+  const [statusTarget, setStatusTarget] = useState<AdminAccount | null>(null)
+  // Set when the backend turns out not to have the route yet (it ships in P3b).
+  const [statusComingSoon, setStatusComingSoon] = useState(false)
   const [target, setTarget] = useState<AdminAccount | null>(null)
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null)
 
@@ -185,10 +189,13 @@ export default function AdminAccountsPage() {
                       <RolePill role={a.role} />
                     </td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={a.verification_status ?? a.status} />
+                      <StatusBadge status={accountStatus(a)} />
                     </td>
                     <td className="px-4 py-3 text-slate-400 whitespace-nowrap">{formatDate(a.created_at)}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      {a.role !== 'admin' && (
+                        <StatusButton account={a} comingSoon={statusComingSoon} onClick={() => setStatusTarget(a)} className="mr-2 h-8" />
+                      )}
                       <button
                         onClick={() => setTarget(a)}
                         className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-semibold transition-colors"
@@ -213,9 +220,12 @@ export default function AdminAccountsPage() {
                   <RolePill role={a.role} />
                 </div>
                 <div className="mt-3 flex items-center justify-between gap-3">
-                  <StatusBadge status={a.verification_status ?? a.status} />
+                  <StatusBadge status={accountStatus(a)} />
                   <span className="text-xs text-slate-400">Joined {formatDate(a.created_at)}</span>
                 </div>
+                {a.role !== 'admin' && (
+                  <StatusButton account={a} comingSoon={statusComingSoon} onClick={() => setStatusTarget(a)} className="mt-3 w-full h-9 justify-center" />
+                )}
                 <button
                   onClick={() => setTarget(a)}
                   className="mt-3 w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-semibold transition-colors"
@@ -231,6 +241,22 @@ export default function AdminAccountsPage() {
       {!loading && !error && !orphansOnly && (
         <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
       )}
+
+      <StatusModal
+        key={statusTarget?.id ?? 'none'}
+        account={statusTarget}
+        onClose={() => setStatusTarget(null)}
+        onComingSoon={() => {
+          setStatusTarget(null)
+          setStatusComingSoon(true)
+          setToast({ msg: 'Suspending from this page is coming soon. Nothing was changed.', tone: 'error' })
+        }}
+        onDone={async msg => {
+          setStatusTarget(null)
+          setToast({ msg, tone: 'success' })
+          await load()
+        }}
+      />
 
       <DeleteAccountModal
         account={target}
@@ -256,6 +282,90 @@ function RolePill({ role }: { role: AdminAccount['role'] }) {
     <span className={`inline-flex items-center px-2.5 py-1 rounded-full border text-[11px] font-semibold uppercase tracking-wide ${style}`}>
       {role}
     </span>
+  )
+}
+
+// ── Suspend ───────────────────────────────────────────────────────────────────
+
+/** A suspended login outranks a lawyer's verification, which can still say "verified". */
+function accountStatus(a: AdminAccount): string {
+  return a.status === 'suspended' ? a.status : a.verification_status ?? a.status
+}
+
+/** Not offered for admins: suspending one could lock everybody out of this panel. */
+function StatusButton({ account, comingSoon, onClick, className }: {
+  account: AdminAccount
+  comingSoon: boolean
+  onClick: () => void
+  className: string
+}) {
+  const suspended = account.status === 'suspended'
+  return (
+    // The tooltip sits on the wrapper because a disabled button shows none.
+    <span title={comingSoon ? 'Coming soon' : undefined} className={className.includes('w-full') ? 'block' : 'inline-block'}>
+      <button
+        onClick={onClick}
+        disabled={comingSoon}
+        className={`inline-flex items-center gap-1.5 px-3 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${className}`}
+      >
+        {suspended ? <RotateCcw size={13} /> : <Ban size={13} />} {suspended ? 'Unsuspend' : 'Suspend'}
+      </button>
+    </span>
+  )
+}
+
+function StatusModal({ account, onClose, onDone, onComingSoon }: {
+  account: AdminAccount | null
+  onClose: () => void
+  onDone: (message: string) => void | Promise<void>
+  onComingSoon: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const suspended = account?.status === 'suspended'
+  const name = fullName(account?.first_name, account?.last_name, account?.email ?? 'account')
+
+  const submit = async () => {
+    if (!account) return
+    setBusy(true)
+    setError(null)
+    try {
+      await apiSetAccountStatus(account.id, suspended ? 'active' : 'suspended')
+      await onDone(suspended ? `${name} can sign in again.` : `${name} is suspended.`)
+    } catch (err) {
+      if (isEndpointMissing(err)) { onComingSoon(); return }
+      setBusy(false)
+      setError((err as Error)?.message || 'Could not change this account.')
+    }
+  }
+
+  return (
+    <Modal open={!!account} title={`${suspended ? 'Unsuspend' : 'Suspend'} ${name}`} onClose={busy ? () => {} : onClose}>
+      <p className="text-sm text-slate-400 leading-relaxed">
+        {suspended
+          ? 'They will be able to sign in and use their account again.'
+          : 'They will not be able to sign in until you unsuspend them. Their records are kept.'}
+      </p>
+      {error && <p className="mt-3 text-xs text-rose-400">{error}</p>}
+      <div className="mt-5 flex gap-3">
+        <button
+          onClick={onClose}
+          disabled={busy}
+          className="flex-1 h-11 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 font-semibold text-sm transition-colors disabled:opacity-50"
+        >
+          Cancel
+        </button>
+        <button
+          onClick={submit}
+          disabled={busy}
+          className={`flex-1 h-11 rounded-lg font-bold text-sm transition-colors disabled:opacity-60 ${
+            suspended ? 'bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14]' : 'bg-rose-500 hover:bg-rose-400 text-white'
+          }`}
+        >
+          {busy ? 'Working…' : suspended ? 'Unsuspend' : 'Suspend'}
+        </button>
+      </div>
+    </Modal>
   )
 }
 

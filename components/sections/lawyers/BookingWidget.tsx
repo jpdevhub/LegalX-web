@@ -29,7 +29,7 @@ import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ConsultIcon } from '@/components/ui/ConsultIcons'
-import { apiFetch, apiGetMe, apiGetWallet, openRazorpayCheckout, CheckoutCancelled } from '@/lib/api'
+import { apiFetch, apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled } from '@/lib/api'
 import type { ApiLawyer } from '@/lib/api'
 
 const CONSULT_TYPES = [
@@ -89,11 +89,17 @@ export function BookingWidget({
 
     try {
       // ── Auth check: must be logged in as client ─────────────────────────
-      const user = await apiGetMe()
-      if (!user) {
+      const session = await apiCheckSession()
+      if (session.status === 'unavailable') {
+        setErrMsg('The service is temporarily unavailable. Please try again in a moment.')
+        setStep('error')
+        return
+      }
+      if (session.status === 'signed-out') {
         router.push(`/login?redirect_to=/talk-to-lawyer/${lawyer.slug}`)
         return
       }
+      const { user } = session
       if (user.role === 'lawyer') {
         setErrMsg('Lawyers cannot initiate consultations. Please use a client account.')
         setStep('error')

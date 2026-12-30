@@ -2,9 +2,10 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { apiGetMe, apiGetLawyerMe, apiFetch, SESSION_EXPIRED_EVENT, type AuthUser } from '@/lib/api'
+import { apiCheckSession, apiGetLawyerMe, apiFetch, SESSION_EXPIRED_EVENT, type AuthUser } from '@/lib/api'
 import { LPortalSidebar } from '@/components/lawyer-portal/LPortalSidebar'
 import { LPortalTopbar } from '@/components/lawyer-portal/LPortalTopbar'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 
 // ── Portal layout ─────────────────────────────────────────────────────────────
 export default function LawyerPortalLayout({ children }: { children: React.ReactNode }) {
@@ -14,6 +15,9 @@ export default function LawyerPortalLayout({ children }: { children: React.React
   const [user,        setUser]        = useState<AuthUser | null>(null)
   const [isOnline,    setIsOnline]    = useState(false)
   const [authReady,   setAuthReady]   = useState(false)
+  // The backend gave no verdict on the session. "Try again" bumps `attempt`.
+  const [unavailable, setUnavailable] = useState(false)
+  const [attempt,     setAttempt]     = useState(0)
 
   // Refreshed from every response that carries it, so retuning the window on
   // the server takes effect on the next renewal rather than on reload.
@@ -39,15 +43,16 @@ export default function LawyerPortalLayout({ children }: { children: React.React
       try {
         // Issued together, not one after the other. These are independent, and
         // a round trip costs about a second and a half.
-        const [u, lm] = await Promise.all([apiGetMe(), apiGetLawyerMe()])
+        const [session, lm] = await Promise.all([apiCheckSession(), apiGetLawyerMe()])
         if (cancelled) return
 
-        if (!u || u.role !== 'lawyer') {
+        if (session.status === 'unavailable') { setUnavailable(true); return }
+        if (session.status === 'signed-out' || session.user.role !== 'lawyer') {
           router.replace('/login?redirect_to=/lawyer-dashboard')
           return
         }
 
-        setUser(u)
+        setUser(session.user)
         // Intent, not the lease — see LawyerMe in lib/api.ts for why.
         setIsOnline(lm?.is_online ?? false)
       } finally {
@@ -58,7 +63,7 @@ export default function LawyerPortalLayout({ children }: { children: React.React
     })()
 
     return () => { cancelled = true }
-  }, [router])
+  }, [router, attempt])
 
   /*
    * The incoming-call stream lives in <IncomingCallListener /> at the root
@@ -133,6 +138,15 @@ export default function LawyerPortalLayout({ children }: { children: React.React
   }, [isOnline])
 
 
+
+  if (unavailable) {
+    return (
+      <SessionUnavailable
+        fullScreen
+        onRetry={() => { setUnavailable(false); setAuthReady(false); setAttempt(a => a + 1) }}
+      />
+    )
+  }
 
   // Loading state
   if (!authReady || !user) {

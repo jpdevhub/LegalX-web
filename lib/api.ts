@@ -104,6 +104,17 @@ export class ApiError extends Error {
 }
 
 /**
+ * True when the backend has no such route yet.
+ *
+ * Express answers an unknown route with an HTML 404, while every 404 written by
+ * a route ("No such account") carries a JSON `error`. Only the first means the
+ * feature has not shipped.
+ */
+export function isEndpointMissing(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && err.serverMessage === undefined
+}
+
+/**
  * The CSRF header for a request that bypasses apiFetch (multipart uploads).
  * Fetches a token when the cookie is not there yet, exactly as apiFetch does, so
  * an upload never goes out without one.
@@ -423,9 +434,19 @@ export function apiAssetUrl(path: string | null | undefined): string | null {
  * One in-flight request is shared, and the answer is reused briefly afterwards
  * so a route change does not ask again.
  */
-let mePromise: Promise<AuthUser | null> | null = null
-let meCache: { user: AuthUser | null; at: number } | null = null
+let mePromise: Promise<SessionCheck> | null = null
+let meCache: { user: AuthUser; at: number } | null = null
 const ME_TTL_MS = 30_000
+
+/**
+ * The browser's half of the answer proxy.ts gets from lib/sessionCheck.ts, with
+ * the same three outcomes. Only 'signed-out' may send someone to the login page:
+ * 'unavailable' means the backend gave no verdict, and the session may be fine.
+ */
+export type SessionCheck =
+  | { status: 'signed-in'; user: AuthUser }
+  | { status: 'signed-out' }
+  | { status: 'unavailable' }
 
 /** Drops the cached identity. Called whenever the session changes. */
 export function clearMeCache(): void {
@@ -433,28 +454,46 @@ export function clearMeCache(): void {
   meCache = null
 }
 
-export async function apiGetMe(options: { fresh?: boolean } = {}): Promise<AuthUser | null> {
+/**
+ * Who is signed in, or why that is not known. Never rejects.
+ *
+ * Pages that need an account use this through hooks/useSessionCheck.ts, not
+ * apiGetMe, whose null cannot tell "signed out" from "the backend is down".
+ */
+export async function apiCheckSession(options: { fresh?: boolean } = {}): Promise<SessionCheck> {
   if (!options.fresh) {
-    if (meCache && Date.now() - meCache.at < ME_TTL_MS) return meCache.user
+    if (meCache && Date.now() - meCache.at < ME_TTL_MS) return { status: 'signed-in', user: meCache.user }
     if (mePromise) return mePromise
   }
 
-  mePromise = (async () => {
+  mePromise = (async (): Promise<SessionCheck> => {
     try {
-      const data = await apiFetch<{ user: AuthUser }>('/api/auth/me')
-      meCache = { user: data.user, at: Date.now() }
-      return data.user
-    } catch {
+      const { user } = await apiFetch<{ user?: AuthUser }>('/api/auth/me')
+      if (!user) return { status: 'unavailable' }
+      meCache = { user, at: Date.now() }
+      return { status: 'signed-in', user }
+    } catch (err) {
       // Not cached: a failure is usually an expired session, and the latch in
       // refreshSession already stops that being retried in a loop.
       meCache = null
-      return null
+      const status = err instanceof ApiError ? err.status : undefined
+      // A 401 alone is not final. apiFetch tried the refresh first, and only a
+      // refresh the server refused marks the session dead; one that met a 503
+      // leaves a session that may still be good. 403 is a suspended account.
+      if (status === 403 || (status === 401 && sessionDead)) return { status: 'signed-out' }
+      return { status: 'unavailable' }
     } finally {
       mePromise = null
     }
   })()
 
   return mePromise
+}
+
+/** The signed-in user, or null. For decoration such as the header, not for redirects. */
+export async function apiGetMe(options: { fresh?: boolean } = {}): Promise<AuthUser | null> {
+  const session = await apiCheckSession(options)
+  return session.status === 'signed-in' ? session.user : null
 }
 
 // ── Lawyers ───────────────────────────────────────────────────────────────────
@@ -767,6 +806,14 @@ export async function apiGetAccountImpact(id: string): Promise<AccountImpact> {
   return apiFetch(`/api/admin/accounts/${id}/impact`)
 }
 
+/** Suspends or reactivates any account. Check failures with isEndpointMissing: the route ships in P3b. */
+export async function apiSetAccountStatus(id: string, status: 'suspended' | 'active'): Promise<void> {
+  await apiFetch(`/api/admin/accounts/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  })
+}
+
 export async function apiDeleteAccount(
   id: string,
   confirmEmail: string,
@@ -971,6 +1018,19 @@ export async function apiSetPayoutStatus(
   })
 }
 
+export interface PayoutBankDetails {
+  payout: { id: string; netAmount: number; status: PayoutStatus; periodStart: string; periodEnd: string }
+  bank: { beneficiary: string | null; accountNumber: string; ifsc: string | null; bankName: string | null }
+}
+
+/**
+ * The full account number behind a payout. The backend writes an audit entry for
+ * every call, so this runs only when an admin asks to see it, never on load.
+ */
+export async function apiGetPayoutBank(id: string, reason: string): Promise<PayoutBankDetails> {
+  return apiFetch(`/api/admin/payouts/${id}/bank${buildQuery({ reason })}`)
+}
+
 // ── Admin: documents ──────────────────────────────────────────────────────────
 
 export interface AdminServiceOrder {
@@ -981,7 +1041,10 @@ export interface AdminServiceOrder {
   client_name: string
   lawyer_name: string | null
   service_title: string
+  /** The old column. Document orders never move it; doc_status is the real stage. */
   status: string
+  /** Absent until the backend's P2 release returns it. */
+  doc_status?: string
   price: number | null
   customer_notes: string | null
   internal_notes: string | null
@@ -991,7 +1054,7 @@ export interface AdminServiceOrder {
 }
 
 export async function apiGetAdminDocuments(
-  params: { status?: string; page?: number; pageSize?: number } = {}
+  params: { doc_status?: string; page?: number; pageSize?: number } = {}
 ): Promise<Paginated<AdminServiceOrder>> {
   const data = await apiFetch<{ orders: AdminServiceOrder[]; total: number; page: number; pageSize: number }>(
     `/api/admin/documents${buildQuery(params)}`
@@ -1387,6 +1450,8 @@ export async function apiGetMessages(
   /** Inside the final minute — time to offer a top-up. */
   lowBalance: boolean
   exhausted: boolean
+  /** What was really charged. Absent until the backend's P2 release sends it. */
+  charged_paise?: number | null
 }> {
   return apiFetch(`/api/consultations/${consultationId}/messages`)
 }
@@ -1402,6 +1467,11 @@ export async function apiSendMessage(
 }
 
 /** Uploads a document into a consultation. Either participant may. */
+/** Ends a consultation. The answer is the settlement, including what was charged. */
+export async function apiEndConsultation(consultationId: string): Promise<{ creditsChargedPaise?: number | null }> {
+  return apiFetch(`/api/consultations/${consultationId}/end`, { method: 'POST' })
+}
+
 export async function apiUploadChatAttachment(
   consultationId: string,
   file: File
@@ -1983,4 +2053,11 @@ export async function apiReplyToTicket(ticketId: string, body: string): Promise<
   await apiFetch(`/api/account/support/${ticketId}/messages`, {
     method: 'POST', body: JSON.stringify({ body }),
   })
+}
+
+// ── Client: delete my own account ─────────────────────────────────────────────
+
+/** Check failures with isEndpointMissing: the route ships in P3b. */
+export async function apiDeleteOwnAccount(): Promise<void> {
+  await apiFetch('/api/account', { method: 'DELETE' })
 }

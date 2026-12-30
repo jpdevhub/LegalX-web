@@ -4,11 +4,13 @@ import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  apiGetMe, apiGetOrders, apiGetSavedLawyers, apiGetSavedArticles, apiGetTickets,
+  apiGetOrders, apiGetSavedLawyers, apiGetSavedArticles, apiGetTickets,
   apiUnsaveLawyer, apiUnsaveArticle, apiOpenTicket, apiReplyToTicket,
   apiAssetUrl, SUPPORT_CATEGORIES,
   type AccountOrder, type SavedLawyer, type SavedArticle, type SupportTicket,
 } from '@/lib/api'
+import { useSessionCheck } from '@/hooks/useSessionCheck'
+import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 
 /**
  * Everything a client has done here, in one place.
@@ -71,7 +73,6 @@ function AccountInner() {
 
   const initial = (params.get('tab') as Tab) || 'orders'
   const [tab, setTab] = useState<Tab>(TABS.some(t => t.key === initial) ? initial : 'orders')
-  const [ready, setReady] = useState(false)
 
   const [orders, setOrders] = useState<AccountOrder[]>([])
   const [lawyers, setLawyers] = useState<SavedLawyer[]>([])
@@ -80,17 +81,14 @@ function AccountInner() {
   const [loading, setLoading] = useState(true)
 
   // Only a client has an account area; an advocate or admin has a portal.
+  const { session, retry } = useSessionCheck()
+  const ready = session?.status === 'signed-in' && session.user.role === 'client'
   useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      const me = await apiGetMe()
-      if (cancelled) return
-      if (!me) { router.replace('/login?redirect_to=/account'); return }
-      if (me.role !== 'client') { router.replace(me.role === 'admin' ? '/admin' : '/lawyer-dashboard'); return }
-      setReady(true)
-    })()
-    return () => { cancelled = true }
-  }, [router])
+    if (session?.status === 'signed-out') router.replace('/login?redirect_to=/account')
+    else if (session?.status === 'signed-in' && session.user.role !== 'client') {
+      router.replace(session.user.role === 'admin' ? '/admin' : '/lawyer-dashboard')
+    }
+  }, [session, router])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -112,6 +110,8 @@ function AccountInner() {
     // Keeps the tab across a reload and makes it linkable.
     router.replace(`/account?tab=${next}`, { scroll: false })
   }
+
+  if (session?.status === 'unavailable') return <SessionUnavailable onRetry={retry} />
 
   if (!ready) {
     return (
@@ -164,6 +164,12 @@ function AccountInner() {
       ) : (
         <SupportTab tickets={tickets} onChanged={load} />
       )}
+
+      <footer className="mt-12 pt-6 border-t border-hairline dark:border-white/10">
+        <Link href="/account/delete" className="text-body-sm text-rose-600 dark:text-rose-400 hover:underline">
+          Delete account
+        </Link>
+      </footer>
     </div>
   )
 }
