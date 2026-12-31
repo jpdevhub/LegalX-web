@@ -200,6 +200,11 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
           {confirm === 'cancel' && (
             <div className="mt-4 rounded-lg bg-surface-soft dark:bg-white/5 p-4">
               <p className="font-semibold text-ink dark:text-white mb-2">Where should your refund go?</p>
+              {!!order.receipt_summary?.platform_fee_paise && (
+                <p className="text-body-sm text-body-text dark:text-slate-300 mb-3">
+                  You get the document price back. The {formatPaise(order.receipt_summary.platform_fee_paise)} platform fee is non-refundable.
+                </p>
+              )}
               <div className="space-y-2 mb-4">
                 {choices.map(m => (
                   <label key={m} className="flex items-start gap-2 text-body-sm text-body-text dark:text-slate-300 cursor-pointer">

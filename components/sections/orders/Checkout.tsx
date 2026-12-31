@@ -14,7 +14,7 @@ import {
 } from '@/lib/orders'
 import {
   classifyVerifyError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise, getRequestId,
-  isAttemptUncertain, loadPendingPayment, markAttemptUncertain, placeOrder, savePendingPayment, toLoadState,
+  isAttemptUncertain, loadPendingPayment, markAttemptUncertain, orderCost, placeOrder, savePendingPayment, toLoadState,
   VERIFY_RETRY_DELAYS_MS,
   type LoadState, type PayMethod, type PendingRecord, type VerifyFailure,
 } from '@/lib/orderLogic'
@@ -57,6 +57,10 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   const [notes, setNotes] = useState('')
 
   const [busy, setBusy] = useState(false)
+  // From the server. Until it is known the total is not, so the form is not shown.
+  const [platformFeePaise, setPlatformFeePaise] = useState(0)
+  // The backend release that brought the fee also lets welcome credit pay for documents.
+  const [creditCounts, setCreditCounts] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [needsTopUp, setNeedsTopUp] = useState(false)
   const [uncertain, setUncertain] = useState(false)
@@ -161,11 +165,15 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
       const [lawyers, w] = await Promise.all([
         toLoadState(async () => {
-          const res = await apiGetServiceLawyers(doc.slug)
+          const [res, config] = await Promise.all([apiGetServiceLawyers(doc.slug), apiGetConfig()])
+          if (!cancelled) {
+            setWindowHours(config.accept_window_hours)
+            setPlatformFeePaise(config.order_platform_fee_paise ?? 0)
+            setCreditCounts(config.order_platform_fee_paise !== undefined)
+          }
           return res.lawyers.find(l => l.slug === lawyerId) ?? null
         }),
         toLoadState(() => apiGetWallet()),
-        apiGetConfig().then(c => { if (!cancelled) setWindowHours(c.accept_window_hours) }).catch(() => {}),
       ])
       if (cancelled) return
       setLawyerState(lawyers)
@@ -195,7 +203,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
       const clientRequestId = getRequestId(store, newRequestId, doc.slug, lawyerId, payMethod, scope)
       const result = await placeOrder(apiPostOrder, {
         serviceSlug: doc.slug, lawyerId, payMethod, customerNotes: notes,
-        expectedPricePaise: expected, clientRequestId,
+        expectedPricePaise: expected, platformFeePaise, clientRequestId,
       })
 
       if (!result.ok) {
@@ -273,9 +281,10 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   // ── Render ──────────────────────────────────────────────────────────────────
   const lawyer = lawyerState.status === 'ok' ? lawyerState.data : null
   const govt = govtDutyNote(doc.slug)
-  const walletPaise = wallet?.walletPaise ?? null
-  const shortOfCoins = payMethod === 'coins' && walletPaise !== null && shownPricePaise !== null && walletPaise < shownPricePaise
-  const priceLabel = shownPricePaise !== null ? formatPaise(shownPricePaise) : '—'
+  const balancePaise = (creditCounts ? wallet?.spendablePaise : wallet?.walletPaise) ?? null
+  const cost = shownPricePaise !== null ? orderCost(shownPricePaise, platformFeePaise) : null
+  const shortOfCoins = payMethod === 'coins' && balancePaise !== null && cost !== null && balancePaise < cost.totalPaise
+  const totalLabel = cost ? formatPaise(cost.totalPaise) : '—'
   const ready = lawyerState.status === 'ok' && lawyer !== null && shownPricePaise !== null && pending === null
   // After an unclear answer the form is pinned to that same order.
   const locked = busy || uncertain
@@ -283,11 +292,11 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   const payLabel = useMemo(() => {
     if (busy) return 'Working…'
     const how = payMethod === 'coins' ? 'with LX coins' : 'with Razorpay'
-    if (uncertain) return `Check again: place this same order (${priceLabel}) ${how}`
+    if (uncertain) return `Check again: place this same order (${totalLabel}) ${how}`
     return priceChange
-      ? `Confirm ${priceLabel} and pay ${how}`
-      : `Pay ${priceLabel} ${how}`
-  }, [busy, uncertain, payMethod, priceChange, priceLabel])
+      ? `Confirm ${totalLabel} and pay ${how}`
+      : `Pay ${totalLabel} ${how}`
+  }, [busy, uncertain, payMethod, priceChange, totalLabel])
 
   return (
     <div className="bg-white dark:bg-[#0d0d0d] min-h-screen">
@@ -373,7 +382,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   </p>
                   <p className="text-body-sm text-body-text dark:text-slate-300">
                     {lawyer.name || 'The lawyer'} updated their price while you were on this page. <strong>Nothing has been charged.</strong>{' '}
-                    Check the new price below; press the button to order at {formatPaise(priceChange.to)}, or go back to choose another lawyer.
+                    Check the new price below; press the button to order, or go back to choose another lawyer.
                   </p>
                 </div>
               )}
@@ -406,11 +415,13 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                       <span className="block text-body-sm text-body-text dark:text-slate-400">
                         {walletError
                           ? 'We could not read your balance. You can still try — the order only goes through if you have enough.'
-                          : walletPaise === null ? 'Checking your balance…'
-                          : <>Your purchased coins: <strong className="text-ink dark:text-white">{formatPaise(walletPaise)}</strong></>}
+                          : balancePaise === null ? 'Checking your balance…'
+                          : <>Your balance: <strong className="text-ink dark:text-white">{formatPaise(balancePaise)}</strong></>}
                       </span>
                       <span className="block text-[12px] text-muted mt-1">
-                        Your ₹100 free consultation credit can&apos;t be used to pay for documents — only coins you have bought can.
+                        {creditCounts
+                          ? 'Your welcome credit is used first, then the coins you have bought. If the order is refunded, the welcome credit comes back as welcome credit.'
+                          : 'Only coins you have bought can pay for documents, not your free consultation credit.'}
                       </span>
                     </span>
                   </label>
@@ -423,9 +434,9 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   </label>
                 </div>
 
-                {shortOfCoins && walletPaise !== null && (
+                {shortOfCoins && balancePaise !== null && (
                   <p className="mt-3 text-body-sm text-amber-700 dark:text-amber-400">
-                    You have {formatPaise(walletPaise)} in purchased coins and this order is {priceLabel}.{' '}
+                    You have {formatPaise(balancePaise)} and this order is {totalLabel}.{' '}
                     <Link href="/wallet" className="underline font-semibold">Top up your wallet</Link> or pay with UPI, card or netbanking.
                   </p>
                 )}
@@ -440,7 +451,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   <p className="text-body-sm text-red-700 dark:text-red-300">{error}</p>
                   {needsTopUp && (
                     <p className="text-body-sm text-red-700 dark:text-red-300 mt-2">
-                      Nothing was charged. <Link href="/wallet" className="underline font-semibold">Top up your wallet</Link>, or choose UPI, card or netbanking above. Remember: the free ₹100 consultation credit cannot pay for documents.
+                      Nothing was charged. <Link href="/wallet" className="underline font-semibold">Top up your wallet</Link>, or choose UPI, card or netbanking above.
                     </p>
                   )}
                   {uncertain && (
@@ -467,7 +478,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   {payLabel}
                 </button>
                 <p className="text-[11px] text-muted mt-3 max-w-md">
-                  You are charged exactly {priceLabel} — the price shown here. If the lawyer changes it before you pay, we will show you the new price first.
+                  You are charged exactly {totalLabel} — the total shown here. If the lawyer changes it before you pay, we will show you the new price first.
                 </p>
               </div>
             </div>
@@ -481,10 +492,19 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                   by {lawyer.name || 'your lawyer'}
                   {lawyer.turnaroundDays ? ` · ready in about ${lawyer.turnaroundDays} day${lawyer.turnaroundDays === 1 ? '' : 's'}` : ''}
                 </p>
+                {cost?.feeNote && (
+                  <dl className="space-y-2 pb-3 text-body-sm text-body-text dark:text-slate-300">
+                    <div className="flex justify-between"><dt>Document price</dt><dd>{formatPaise(shownPricePaise)}</dd></div>
+                    <div className="flex justify-between"><dt>Platform fee</dt><dd>{formatPaise(platformFeePaise)}</dd></div>
+                  </dl>
+                )}
                 <div className="flex justify-between items-center py-3 border-t border-b border-hairline dark:border-white/10">
                   <span className="font-bold text-ink dark:text-white">You pay now</span>
-                  <span className="font-bold text-primary text-[22px]">{priceLabel}</span>
+                  <span className="font-bold text-primary text-[22px]">{totalLabel}</span>
                 </div>
+                {cost?.feeNote && (
+                  <p className="mt-3 text-body-sm font-semibold text-ink dark:text-white">{cost.feeNote}</p>
+                )}
                 {govt && (
                   <p className="text-[12px] text-muted mt-3 leading-snug">
                     <strong className="text-body-text dark:text-slate-300">Government fee, paid separately:</strong> {govt}. Not charged here.

@@ -272,7 +272,17 @@ export interface PlaceOrderInput {
   customerNotes?: string
   /** The price (paise) on screen when the person pressed Pay. */
   expectedPricePaise: number
+  /** What the platform adds on top of it, as shown beside it. */
+  platformFeePaise?: number
   clientRequestId: string
+}
+
+/** What an order costs in all. The note is null where no platform fee is charged. */
+export function orderCost(pricePaise: number, platformFeePaise: number): { totalPaise: number; feeNote: string | null } {
+  return {
+    totalPaise: pricePaise + platformFeePaise,
+    feeNote: platformFeePaise > 0 ? `Platform fee ${formatPaise(platformFeePaise)} is non-refundable, even if the order is cancelled` : null,
+  }
 }
 
 export interface RazorpayHandoff {
@@ -378,7 +388,7 @@ export function classifyPlaceOrderError(err: unknown): PlaceOrderFailure {
  *
  * Refuses to send anything unless the price on screen is a real positive whole
  * number of paise, and returns Razorpay only when the amount Razorpay will charge
- * equals that on-screen price — the last line of defence against opening a
+ * equals that on-screen price and platform fee — the last line of defence against opening a
  * payment sheet for a number the person did not agree to.
  */
 export async function placeOrder(
@@ -422,7 +432,7 @@ export async function placeOrder(
     if (!asString(r.orderId) || !asString(r.keyId) || r.currency !== 'INR' || !Number.isInteger(r.amount)) {
       return { ok: false, kind: 'rejected', message: 'The payment could not be set up safely, so nothing was charged. Please try again.' }
     }
-    if (r.amount !== input.expectedPricePaise) {
+    if (r.amount !== orderCost(input.expectedPricePaise, input.platformFeePaise ?? 0).totalPaise) {
       return {
         ok: false, kind: 'rejected',
         message: 'The payment amount did not match the price you were shown, so nothing was charged. Please reload this page and try again.',
