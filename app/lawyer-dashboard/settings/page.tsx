@@ -89,7 +89,8 @@ export default function SettingsPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      await apiUpdateLawyerSettings(form)
+      // Bank details are not changed here, so what was loaded is not sent back.
+      await apiUpdateLawyerSettings({ ...form, bankAccountName: undefined, bankIfsc: undefined })
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch (err: any) {
@@ -290,10 +291,9 @@ export default function SettingsPage() {
             </div>
           )}
 
+          <p className="mb-4 text-slate-400 text-sm">Bank details ke liye alag Bank Details page use karein</p>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Bank Account Holder Name">
-              <input className={inputCls} value={form.bankAccountName ?? ''} onChange={e => set('bankAccountName', e.target.value)} placeholder="Name as on bank account" />
-            </Field>
             <Field label="Bank Name">
               <input className={inputCls} value={form.bankName ?? ''} readOnly disabled placeholder="Set during verification" />
               {/*
@@ -308,9 +308,6 @@ export default function SettingsPage() {
                 To change your account number, contact support — it is stored encrypted
                 and cannot be edited here.
               </p>
-            </Field>
-            <Field label="IFSC Code">
-              <input className={inputCls} value={form.bankIfsc ?? ''} onChange={e => set('bankIfsc', e.target.value.toUpperCase())} placeholder="e.g. SBIN0001234" maxLength={11} />
             </Field>
             <Field label="UPI ID (Optional)">
               <input className={inputCls} value={form.upiId ?? ''} onChange={e => set('upiId', e.target.value)} placeholder="yourname@upi" />
