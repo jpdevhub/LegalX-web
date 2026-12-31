@@ -806,9 +806,12 @@ export async function apiGetAccountImpact(id: string): Promise<AccountImpact> {
   return apiFetch(`/api/admin/accounts/${id}/impact`)
 }
 
-/** Suspends or reactivates any account. Check failures with isEndpointMissing: the route ships in P3b. */
-export async function apiSetAccountStatus(id: string, status: 'suspended' | 'active'): Promise<void> {
-  await apiFetch(`/api/admin/accounts/${id}/status`, {
+/**
+ * Suspends or reactivates an account. Check failures with isEndpointMissing: the
+ * backend has this for advocates (from P3b), and not yet for clients.
+ */
+export async function apiSetAccountStatus(id: string, role: string | null, status: 'suspended' | 'active'): Promise<void> {
+  await apiFetch(`/api/admin/${role === 'lawyer' ? 'lawyers' : 'accounts'}/${id}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ status }),
   })
