@@ -291,23 +291,15 @@ export default function SettingsPage() {
             </div>
           )}
 
-          <p className="mb-4 text-slate-400 text-sm">Bank details ke liye alag Bank Details page use karein</p>
+          <p className="mb-4 text-slate-400 text-sm">
+            Bank details ke liye alag{' '}
+            <Link href="/lawyer-dashboard/settings/bank-details" className="font-semibold text-[#C9A227] hover:underline">Bank Details page</Link>{' '}
+            use karein
+          </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Bank Name">
-              <input className={inputCls} value={form.bankName ?? ''} readOnly disabled placeholder="Set during verification" />
-              {/*
-                The account number is stored encrypted (account_number_enc) and
-                there is no encryption helper in this codebase yet, so this form
-                cannot write one without putting it in the clear. It is captured
-                during onboarding; changing it is a support request until that
-                exists. Showing a field that silently discards what you type
-                would be worse than not showing one.
-              */}
-              <p className="text-slate-500 text-[11px] mt-1">
-                To change your account number, contact support — it is stored encrypted
-                and cannot be edited here.
-              </p>
+              <input className={inputCls} value={form.bankName ?? ''} readOnly disabled placeholder="Not added yet" />
             </Field>
             <Field label="UPI ID (Optional)">
               <input className={inputCls} value={form.upiId ?? ''} onChange={e => set('upiId', e.target.value)} placeholder="yourname@upi" />

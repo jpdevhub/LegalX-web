@@ -7,6 +7,8 @@
  * Authentication tokens live exclusively in HttpOnly cookies managed by the backend.
  */
 
+import type { BankDetailsInput } from './bankDetails'
+
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:4000'
 const CSRF_COOKIE_NAME = 'csrf_token'
 const CSRF_HEADER_NAME = 'x-csrf-token'
@@ -960,6 +962,55 @@ export async function apiUpdateDispute(
   })
 }
 
+// ── Admin: support tickets ────────────────────────────────────────────────────
+
+export type AdminTicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed'
+
+export interface AdminTicket {
+  id: string
+  category: string
+  subject: string
+  status: AdminTicketStatus
+  created_at: string
+  updated_at: string
+  /** Null when the account behind the ticket could not be found. */
+  client: { id: string; name: string; email: string | null } | null
+}
+
+export interface AdminTicketMessage {
+  id: string
+  sender: 'user' | 'support'
+  author_id: string | null
+  body: string
+  created_at: string
+}
+
+export interface AdminTicketDetail extends AdminTicket {
+  description: string
+  messages: AdminTicketMessage[]
+}
+
+export async function apiGetAdminTickets(
+  params: { status?: string; page?: number; pageSize?: number } = {}
+): Promise<Paginated<AdminTicket>> {
+  const data = await apiFetch<{ tickets: AdminTicket[]; total: number; page: number; pageSize: number }>(
+    `/api/admin/tickets${buildQuery(params)}`
+  )
+  return { items: data.tickets, total: data.total, page: data.page, pageSize: data.pageSize }
+}
+
+export async function apiGetAdminTicket(id: string): Promise<AdminTicketDetail> {
+  return (await apiFetch<{ ticket: AdminTicketDetail }>(`/api/admin/tickets/${id}`)).ticket
+}
+
+/** 409 TICKET_CLOSED when the ticket was closed in the meantime. */
+export async function apiReplyAdminTicket(id: string, message: string): Promise<AdminTicketMessage> {
+  return (await apiFetch<{ message: AdminTicketMessage }>(`/api/admin/tickets/${id}/reply`, {
+    method: 'POST',
+    body: JSON.stringify({ message }),
+  })).message
+}
+
 // ── Admin: payouts ────────────────────────────────────────────────────────────
 
 export type PayoutStatus = 'pending' | 'processing' | 'paid' | 'held' | 'cancelled'
@@ -1848,6 +1899,31 @@ export async function apiUpdateLawyerSettings(data: Partial<LawyerSettings>): Pr
     method: 'PATCH',
     body: JSON.stringify(data),
   })
+}
+
+// ── Lawyer Portal: Bank details ───────────────────────────────────────────────
+
+/** The payout account as the server shows it. The full number is never sent back. */
+export interface LawyerBankDetails {
+  id: string
+  beneficiary: string | null
+  accountNumberMasked: string | null
+  ifsc: string | null
+  bankName: string | null
+  addedAt: string | null
+}
+
+/** Null when no account is on file. Throws on failure, so a failed read never looks like "none". */
+export async function apiGetLawyerBankDetails(): Promise<LawyerBankDetails | null> {
+  return (await apiFetch<{ bankDetails: LawyerBankDetails | null }>('/api/lawyers/me/bank-details')).bankDetails
+}
+
+/** Replaces the whole account. 409 while a payout is being sent. */
+export async function apiSaveLawyerBankDetails(input: BankDetailsInput): Promise<LawyerBankDetails> {
+  return (await apiFetch<{ bankDetails: LawyerBankDetails }>('/api/lawyers/me/bank-details', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })).bankDetails
 }
 
 // ── Knowledge Centre: Know Your Rights ────────────────────────────────────────
