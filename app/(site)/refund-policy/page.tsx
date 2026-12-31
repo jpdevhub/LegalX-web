@@ -34,10 +34,14 @@ export default function RefundPolicyPage() {
           <section>
             <h2 className="text-xl font-semibold text-ink dark:text-white mb-3">1. Document services</h2>
             <p>
-              A document order can be cancelled for a <strong>full refund any time before the advocate
+              A document order can be cancelled for a <strong>refund of its price any time before the advocate
               assigned to it accepts the order</strong>. Cancel it yourself from My Orders, or simply wait:
               an advocate has 48 hours to accept, and if that window passes without a response the order
               is cancelled and refunded automatically — you do not need to ask.
+            </p>
+            <p className="mt-3">
+              If a <strong>platform fee</strong> was shown at checkout, it is non-refundable, even if the
+              order is cancelled. What comes back is the price of the document.
             </p>
             <p className="mt-3">
               Once an advocate has accepted and started work, the order can no longer be cancelled for a
