@@ -56,6 +56,7 @@ const STATUS_STYLES: Record<string, string> = {
   active:               'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
   open:                 'bg-[#C9A227]/15 text-[#D4AF37] border-[#C9A227]/25',
   investigating:        'bg-blue-500/15 text-blue-400 border-blue-500/25',
+  in_progress:          'bg-blue-500/15 text-blue-400 border-blue-500/25',
   resolved:             'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
   escalated:            'bg-rose-500/15 text-rose-400 border-rose-500/25',
   credit:               'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
