@@ -17,7 +17,7 @@ import type { CreateResponse, PlaceOrderInput, RefundMethod } from './orderLogic
  * with this email already exists", "Invalid email or password"), which make no
  * sense on a cancel or approve button. Messages the server did send pass through.
  */
-async function apiFetch<T>(path: string, options?: Parameters<typeof rawApiFetch>[1]): Promise<T> {
+export async function orderFetch<T>(path: string, options?: Parameters<typeof rawApiFetch>[1]): Promise<T> {
   try {
     return await rawApiFetch<T>(path, options)
   } catch (err) {
@@ -37,6 +37,10 @@ export interface AppConfig {
   document_min_price_paise: number
   platform_fee_rate: number
   deliverable_max_mb: number
+  /** These three are absent from a backend that charges no platform fee and bills by the second. */
+  order_platform_fee_paise?: number
+  consultation_platform_fee_paise?: number
+  billing_grace_seconds?: number
 }
 
 export interface ServiceLawyer {
@@ -71,7 +75,12 @@ export interface OrderSummary {
   priceRupees: number | null
   payMethod: string
   acceptDeadline: string | null
+  openOfferConsent?: boolean
+  /** Set while no lawyer has the order and other verified lawyers may take it. */
+  openOffer?: { expiresAt: string } | null
   createdAt: string
+  /** Absent from a backend that charges no platform fee. */
+  receipt_summary?: { base_charge_paise: number; platform_fee_paise: number; total_charged_paise: number }
 }
 
 export interface OrderDetail extends OrderSummary {
@@ -84,6 +93,10 @@ export interface OrderDetail extends OrderSummary {
   completedAt: string | null
   cancelledAt: string | null
   counterpartyName: string | null
+  underReview?: boolean
+  /** Client only: what they paid, and any difference returned as LX coins after a change of lawyer. */
+  paidPaise?: number | null
+  offerCreditPaise?: number
   refund: {
     method: string | null
     amountPaise: number | null
@@ -124,11 +137,11 @@ export interface DocumentOffering {
 // ── Public reads ──────────────────────────────────────────────────────────────
 
 export async function apiGetConfig(): Promise<AppConfig> {
-  return (await apiFetch<{ config: AppConfig }>('/api/config')).config
+  return (await orderFetch<{ config: AppConfig }>('/api/config')).config
 }
 
 export async function apiGetServiceLawyers(slug: string): Promise<ServiceLawyersResponse> {
-  return apiFetch<ServiceLawyersResponse>(`/api/services/${encodeURIComponent(slug)}/lawyers`)
+  return orderFetch<ServiceLawyersResponse>(`/api/services/${encodeURIComponent(slug)}/lawyers`)
 }
 
 // ── Client: place, pay, read ──────────────────────────────────────────────────
@@ -139,7 +152,7 @@ export async function apiGetServiceLawyers(slug: string): Promise<ServiceLawyers
  * again after a timeout; see placeOrder in orderLogic.ts.
  */
 export async function apiPostOrder(body: PlaceOrderInput): Promise<CreateResponse> {
-  return apiFetch<CreateResponse>('/api/orders', {
+  return orderFetch<CreateResponse>('/api/orders', {
     method: 'POST',
     body: JSON.stringify({
       serviceSlug: body.serviceSlug,
@@ -148,6 +161,7 @@ export async function apiPostOrder(body: PlaceOrderInput): Promise<CreateRespons
       ...(body.customerNotes?.trim() ? { customerNotes: body.customerNotes.trim() } : {}),
       expectedPricePaise: body.expectedPricePaise,
       clientRequestId: body.clientRequestId,
+      open_offer_consent: body.openOfferConsent,
     }),
   })
 }
@@ -155,41 +169,41 @@ export async function apiPostOrder(body: PlaceOrderInput): Promise<CreateRespons
 export async function apiVerifyOrderPayment(input: {
   razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string
 }): Promise<{ ok: true; order: OrderSummary }> {
-  return apiFetch('/api/orders/razorpay/verify', { method: 'POST', body: JSON.stringify(input) })
+  return orderFetch('/api/orders/razorpay/verify', { method: 'POST', body: JSON.stringify(input) })
 }
 
 export async function apiListOrders(): Promise<OrderSummary[]> {
-  return (await apiFetch<{ orders: OrderSummary[] }>('/api/orders')).orders
+  return (await orderFetch<{ orders: OrderSummary[] }>('/api/orders')).orders
 }
 
 export async function apiGetOrder(id: string): Promise<{ order: OrderDetail; timeline: OrderTimelineEntry[] }> {
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}`)
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}`)
 }
 
 export async function apiGetDeliverables(id: string): Promise<Deliverable[]> {
-  return (await apiFetch<{ deliverables: Deliverable[] }>(`/api/orders/${encodeURIComponent(id)}/deliverables`)).deliverables
+  return (await orderFetch<{ deliverables: Deliverable[] }>(`/api/orders/${encodeURIComponent(id)}/deliverables`)).deliverables
 }
 
 export async function apiCancelOrder(id: string, refundMethod: RefundMethod): Promise<{ order: OrderSummary; refund: CancelRefund }> {
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
     method: 'POST', body: JSON.stringify({ refundMethod }),
   })
 }
 
 export async function apiRequestRevision(id: string, note: string): Promise<{ order: OrderSummary }> {
   const trimmed = note.trim()
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/request-revision`, {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/request-revision`, {
     method: 'POST', body: JSON.stringify(trimmed ? { note: trimmed } : {}),
   })
 }
 
 export async function apiApproveOrder(id: string): Promise<{ order: OrderSummary }> {
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify({}) })
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify({}) })
 }
 
 export async function apiRateOrder(id: string, rating: number, comment: string): Promise<{ ok: true; rating: number; comment: string | null }> {
   const trimmed = comment.trim()
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/rate`, {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/rate`, {
     method: 'POST', body: JSON.stringify({ rating, ...(trimmed ? { comment: trimmed } : {}) }),
   })
 }
@@ -197,40 +211,62 @@ export async function apiRateOrder(id: string, rating: number, comment: string):
 // ── Lawyer: offerings and the order queue ─────────────────────────────────────
 
 export async function apiGetOfferings(): Promise<DocumentOffering[]> {
-  return (await apiFetch<{ offerings: DocumentOffering[] }>('/api/lawyers/me/document-offerings')).offerings
+  return (await orderFetch<{ offerings: DocumentOffering[] }>('/api/lawyers/me/document-offerings')).offerings
 }
 
 export async function apiPutOffering(
   slug: string,
   body: { enabled: boolean; pricePaise?: number; turnaroundDays?: number },
 ): Promise<DocumentOffering> {
-  return (await apiFetch<{ offering: DocumentOffering }>(
+  return (await orderFetch<{ offering: DocumentOffering }>(
     `/api/lawyers/me/document-offerings/${encodeURIComponent(slug)}`,
     { method: 'PUT', body: JSON.stringify(body) },
   )).offering
 }
 
 export async function apiAcceptOrder(id: string): Promise<{ order: OrderSummary }> {
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({}) })
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({}) })
 }
 
 export async function apiStartOrder(id: string): Promise<{ order: OrderSummary }> {
-  return apiFetch(`/api/orders/${encodeURIComponent(id)}/start`, { method: 'POST', body: JSON.stringify({}) })
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/start`, { method: 'POST', body: JSON.stringify({}) })
 }
 
+// ── Lawyer: saying no, and open offers ────────────────────────────────────────
+
+export async function apiDeclineOrder(id: string, reason: string): Promise<{ ok: true; outcome: 'offered' | 'cancelled' }> {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/decline`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) })
+}
+
+export interface OpenOffer {
+  id: string
+  serviceSlug: string
+  serviceTitle: string
+  /** What the client paid — not what the lawyer who takes it will earn. */
+  amountPaise: number
+  expiresAt: string
+}
+
+export async function apiGetOpenOffers(): Promise<OpenOffer[]> {
+  return (await orderFetch<{ offers: OpenOffer[] }>('/api/orders/open-offers')).offers
+}
+
+export async function apiAcceptOffer(id: string): Promise<{ order: OrderSummary }> {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/accept-offer`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+// ── Uploads ───────────────────────────────────────────────────────────────────
+
 /**
- * Uploads the finished document and marks the order delivered.
- *
- * Multipart, so it cannot use apiFetch's JSON headers — but it sends the same
- * x-csrf-token, fetched if the cookie is not there yet. One 401 is recovered by
- * refreshing the session and sending once more; anything else is reported as is.
- * Delivering twice is harmless: the server refuses a second delivery with a 409.
+ * A multipart upload. It cannot use apiFetch's JSON headers, but it sends the
+ * same x-csrf-token. One 401 is recovered by refreshing the session and sending
+ * once more; anything else is reported as is.
  */
-export async function apiDeliverOrder(id: string, file: File): Promise<{ order: OrderSummary }> {
+export async function postFile<T>(path: string, file: File): Promise<T> {
   const send = async (): Promise<Response> => {
     const form = new FormData()
     form.append('file', file)
-    return fetch(`/api/orders/${encodeURIComponent(id)}/deliver`, {
+    return fetch(path, {
       method: 'POST',
       credentials: 'include',
       headers: await apiCsrfHeaders(), // no Content-Type: the browser sets the multipart boundary
@@ -256,6 +292,11 @@ export async function apiDeliverOrder(id: string, file: File): Promise<{ order: 
     throw new Error(msg || `Upload failed (${res.status}). Please try again.`)
   }
   return res.json()
+}
+
+/** Uploads the finished document and marks the order delivered. A second delivery is refused with a 409. */
+export async function apiDeliverOrder(id: string, file: File): Promise<{ order: OrderSummary }> {
+  return postFile(`/api/orders/${encodeURIComponent(id)}/deliver`, file)
 }
 
 // ── Browser helpers ───────────────────────────────────────────────────────────
@@ -311,7 +352,7 @@ export type AdminRefund =
 
 /** Cancels and refunds in full. The cancellation can stand while `refund.ok` is false. */
 export async function apiAdminCancelOrder(id: string): Promise<{ ok: true; refund: AdminRefund }> {
-  return apiFetch(`/api/admin/orders/${id}/cancel`, { method: 'POST' })
+  return orderFetch(`/api/admin/orders/${id}/cancel`, { method: 'POST' })
 }
 
 /** Without `amountPaise` the server returns everything not yet refunded. */
@@ -319,13 +360,13 @@ export async function apiAdminRefundOrder(
   id: string,
   body: { method: RefundMethod; reason: string; amountPaise?: number },
 ): Promise<{ ok: true; refund: AdminRefund }> {
-  return apiFetch(`/api/admin/orders/${id}/refund`, { method: 'POST', body: JSON.stringify(body) })
+  return orderFetch(`/api/admin/orders/${id}/refund`, { method: 'POST', body: JSON.stringify(body) })
 }
 
 export async function apiAdminReassignOrder(id: string, lawyerId: string): Promise<void> {
-  await apiFetch(`/api/admin/orders/${id}/reassign`, { method: 'POST', body: JSON.stringify({ lawyerId }) })
+  await orderFetch(`/api/admin/orders/${id}/reassign`, { method: 'POST', body: JSON.stringify({ lawyerId }) })
 }
 
 export async function apiAdminReleaseEarning(id: string): Promise<void> {
-  await apiFetch(`/api/admin/orders/${id}/release-earning`, { method: 'POST' })
+  await orderFetch(`/api/admin/orders/${id}/release-earning`, { method: 'POST' })
 }

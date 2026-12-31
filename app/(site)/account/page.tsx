@@ -11,6 +11,7 @@ import {
 } from '@/lib/api'
 import { useSessionCheck } from '@/hooks/useSessionCheck'
 import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
+import { OrderAlerts } from '@/components/sections/orders/OrderAlerts'
 
 /**
  * Everything a client has done here, in one place.
@@ -131,6 +132,8 @@ function AccountInner() {
           Orders, saved advocates and reading, and anything you have asked us about.
         </p>
       </header>
+
+      <OrderAlerts />
 
       {/* Scrolls inside itself on a narrow screen, so the page never does. */}
       <div className="w-full overflow-x-auto mb-7">

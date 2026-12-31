@@ -8,6 +8,7 @@ import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 import { apiListOrders, safeLocalStore, type OrderSummary } from '@/lib/orders'
 import { acceptCountdown, formatPaise, loadPendingPayment, toLoadState, type LoadState, type PendingRecord } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
+import { OrderAlerts } from '@/components/sections/orders/OrderAlerts'
 
 /**
  * The client's document orders.
@@ -63,6 +64,8 @@ export default function OrdersPage() {
           <Link href="/documents" className="inline-flex items-center gap-2 bg-primary text-white font-semibold px-5 py-2.5 rounded-md hover:bg-primary-hover transition-colors text-body-sm">Order a document</Link>
         </div>
 
+        <OrderAlerts />
+
         {pendingPay && (
           <div role="alert" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-5">
             <p className="font-semibold text-ink dark:text-white mb-1">A payment you made is still being confirmed.</p>
@@ -112,10 +115,10 @@ export default function OrdersPage() {
                       </div>
                       <div className="text-right">
                         <p className="font-bold text-ink dark:text-white">{o.pricePaise != null ? formatPaise(o.pricePaise) : '—'}</p>
-                        <StatusBadge status={o.status} />
+                        <StatusBadge status={o.status} label={o.openOffer ? 'Open to other lawyers' : undefined} />
                       </div>
                     </div>
-                    {cd && cd.label && (
+                    {!o.openOffer && cd && cd.label && (
                       <p className="text-[12px] text-body-text dark:text-slate-400 mt-3">
                         Waiting for the lawyer to accept — {cd.label}
                       </p>

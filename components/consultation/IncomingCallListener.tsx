@@ -347,7 +347,7 @@ function Ringer({
                     }`}
                   >
                     {call.paidForLawyer
-                      ? `Paid · ₹${call.feePerMinute ?? 0}/min after ${call.unpaidMinutes ?? 5} min`
+                      ? `Paid · ₹${call.feePerMinute ?? 0}/min${call.unpaidMinutes ? ` after ${call.unpaidMinutes} min` : ''}`
                       : 'Free consultation · not billed to you'}
                   </span>
                 </p>

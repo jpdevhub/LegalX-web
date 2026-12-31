@@ -29,8 +29,10 @@ import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ConsultIcon } from '@/components/ui/ConsultIcons'
-import { apiFetch, apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled } from '@/lib/api'
-import type { ApiLawyer } from '@/lib/api'
+import { apiFetch, apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled, ApiError } from '@/lib/api'
+import type { ApiLawyer, WalletSummary } from '@/lib/api'
+import { apiGetConfig, type AppConfig } from '@/lib/orders'
+import { affordableMinutes } from '@/lib/affordableMinutes'
 
 const CONSULT_TYPES = [
   { key: 'chat',  label: 'Chat',  desc: 'Text messages + document sharing' },
@@ -57,12 +59,16 @@ export function BookingWidget({
   // the server disagreed.
   // Spendable balance: the free grant plus anything topped up. Reading only
   // the grant told a client who had just paid that they had nothing.
-  const [creditPaise, setCreditPaise] = useState<number | null>(null)
+  const [wallet, setWallet] = useState<WalletSummary | null>(null)
+  const creditPaise = wallet?.spendablePaise ?? null
+  const [config, setConfig] = useState<AppConfig | null>(null)
+  const platformFeePaise = config?.consultation_platform_fee_paise ?? 0
   useEffect(() => {
     let cancelled = false
     apiGetWallet()
-      .then(w => { if (!cancelled) setCreditPaise(w.spendablePaise) })
+      .then(w => { if (!cancelled) setWallet(w) })
       .catch(() => { /* signed out — the button routes to login anyway */ })
+    apiGetConfig().then(c => { if (!cancelled) setConfig(c) }).catch(() => { /* the server still decides */ })
     return () => { cancelled = true }
   }, [])
 
@@ -81,7 +87,9 @@ export function BookingWidget({
     video: lawyer.fees.video,
   }
   const fee = feeMap[type]
-  const creditMinutes = creditPaise === null ? null : Math.floor(creditPaise / (fee * 100))
+  const creditMinutes = wallet === null ? null : affordableMinutes({
+    creditPaise: wallet.freeCreditPaise, walletPaise: wallet.walletPaise, feePerMinute: fee, platformFeePaise,
+  })
 
   const handleConsult = useCallback(async () => {
     setStep('loading')
@@ -133,11 +141,8 @@ export function BookingWidget({
       })
 
       if (initiateData.fundedBy === 'balance') {
-        router.push(
-          `/consultation/${initiateData.consultationId}` +
-          `?channel=${initiateData.channelName}&token=${initiateData.authToken}` +
-          `&uid=${initiateData.uid}&appId=${initiateData.agoraAppId}&type=${type}`
-        )
+        // The room fetches its own credentials; a token in the URL would sit in history.
+        router.push(`/consultation/${initiateData.consultationId}`)
         return
       }
 
@@ -174,9 +179,7 @@ export function BookingWidget({
               razorpayPaymentId: response.razorpay_payment_id,
             }),
           })
-          router.push(
-            `/consultation/${tokenData.consultationId}?channel=${tokenData.channelName}&token=${tokenData.authToken}&uid=${tokenData.uid}&appId=${tokenData.agoraAppId}&type=${type}`
-          )
+          router.push(`/consultation/${tokenData.consultationId}`)
         },
       })
     } catch (err: any) {
@@ -185,9 +188,9 @@ export function BookingWidget({
       // reaches here with the gateway's own reason instead of silence.
       if (err instanceof CheckoutCancelled) {
         setStep('idle')
-      } else if (/free credit|payment providers/i.test(msg)) {
-        // Out of free credit and the gateway is off. Not an error the client
-        // can do anything about, so it reads as a notice rather than a failure.
+      } else if ((err instanceof ApiError && err.code === 'OUT_OF_CREDIT') || /free credit|payment providers/i.test(msg)) {
+        // Not enough in the wallet. A top-up fixes it, so it reads as a next
+        // step rather than a failure.
         setErrMsg(msg)
         setStep('payments-paused')
       } else {
@@ -252,8 +255,19 @@ export function BookingWidget({
         </div>
         <div className="flex justify-between text-sm">
           <span className="text-slate-400">Billing</span>
-          <span className="text-white">Per minute, exact usage</span>
+          <span className="text-white">
+            {config?.billing_grace_seconds ? `Whole minutes, ${config.billing_grace_seconds} sec grace` : 'Per minute, exact usage'}
+          </span>
         </div>
+        {platformFeePaise > 0 && (
+          <div className="flex justify-between text-sm">
+            <span className="text-slate-400">Platform fee</span>
+            <span className="text-white">₹{platformFeePaise / 100} per consultation</span>
+          </div>
+        )}
+        {platformFeePaise > 0 && (
+          <p className="text-[11px] text-slate-500">No platform fee when welcome credit covers the whole consultation.</p>
+        )}
         <div className="flex justify-between text-sm">
           <span className="text-slate-400">Balance</span>
           <span className={creditMinutes !== null && creditMinutes === 0 ? 'text-amber-400' : 'text-white'}>
@@ -265,7 +279,7 @@ export function BookingWidget({
             ? 'Nothing is charged to a card, and a call the lawyer does not answer costs nothing.'
             : (creditMinutes ?? 0) > 0
               ? `That covers about ${creditMinutes} minute${creditMinutes === 1 ? '' : 's'} at this rate. Charged per minute, and a call the lawyer does not answer costs nothing.`
-              : `That is less than one minute at ₹${fee}/min. Top up your wallet to start.`}
+              : `That does not cover one minute at ₹${fee}/min${platformFeePaise > 0 ? ' and the platform fee' : ''}. Top up your wallet to start.`}
         </p>
       </div>
 
@@ -285,7 +299,7 @@ export function BookingWidget({
             href="/wallet"
             className="inline-block px-4 h-9 leading-9 rounded-sm bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14] font-bold text-xs transition-colors"
           >
-            Add money to wallet
+            Top up wallet
           </Link>
         </div>
       )}

@@ -1,0 +1,10 @@
+/** Shared classes. The lawyer pages wrap the room in `dark`, so one set serves both. */
+export const card = 'rounded-xl border border-hairline dark:border-white/10 bg-white dark:bg-white/5 p-5 mb-6'
+export const heading = 'text-display-md text-ink dark:text-white mb-3'
+export const body = 'text-body-sm text-body-text dark:text-slate-300'
+export const small = 'text-[12px] text-muted'
+export const primary = 'bg-primary hover:bg-primary-hover text-white font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60'
+export const secondary = 'border border-hairline dark:border-white/20 text-ink dark:text-white font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60'
+export const field = 'w-full px-3 py-2 text-body-sm text-ink dark:text-white border border-hairline dark:border-white/15 rounded-md bg-white dark:bg-white/5 focus:outline-none focus:border-primary'
+export const errorText = 'text-body-sm text-red-700 dark:text-red-300'
+export const message = (err: unknown) => (err as Error)?.message || 'That did not work. Please try again.'

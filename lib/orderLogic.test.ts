@@ -5,9 +5,9 @@ import {
   acceptCountdown, buildTimeline, latestRevisionRequest, canApprove, canCancel, canRate, canRequestRevision,
   ATTEMPT_TTL_MS, PENDING_TTL_MS, classifyPlaceOrderError, classifyVerifyError, clearPendingPayment,
   clearRequestId, createSubmitGate, formatPaise, getRequestId, isAttemptUncertain, lawyerActions,
-  loadPendingPayment, markAttemptUncertain, requestKeyName, parseRupeesToPaise, placeOrder, queueTabFor,
+  loadPendingPayment, markAttemptUncertain, requestKeyName, parseRupeesToPaise, orderCost, placeOrder, queueTabFor,
   refundChoices, refundState, savePendingPayment, sortLawyers, takeHomePreviewPaise, toLoadState,
-  validateDeliverable, validateOfferingPrice, validateRating,
+  validateDeliverable, validateOfferingPrice, validateRating, getAttemptConsent, setAttemptConsent,
   type CreateResponse, type KeyValueStore, type PendingRecord, type PlaceOrderInput,
 } from './orderLogic.ts'
 
@@ -40,6 +40,7 @@ const baseInput = (over: Partial<PlaceOrderInput> = {}): PlaceOrderInput => ({
   payMethod: 'coins',
   expectedPricePaise: 49_900,
   clientRequestId: uuid(),
+  openOfferConsent: false,
   ...over,
 })
 
@@ -284,6 +285,20 @@ describe('failure wording and routing', () => {
     })
     const ok = await placeOrder(match, baseInput({ payMethod: 'razorpay', expectedPricePaise: 49_900 }))
     assert.ok(ok.ok && ok.kind === 'needs_payment')
+  })
+  test('Razorpay: with a platform fee, the amount must be the price and the fee, to the paisa', async () => {
+    const answer = (amount: number) => async (): Promise<CreateResponse> => ({
+      paid: false, razorpay: { orderId: 'order_1', amount, currency: 'INR', keyId: 'k' },
+    })
+    const input = baseInput({ payMethod: 'razorpay', expectedPricePaise: 10_000, platformFeePaise: 700 })
+    assert.equal((await placeOrder(answer(10_700), input)).ok, true)
+    for (const wrong of [10_000, 10_699, 10_701, 11_400]) assert.equal((await placeOrder(answer(wrong), input)).ok, false, String(wrong))
+  })
+  test('what an order costs, and the words about its fee', () => {
+    assert.deepEqual(orderCost(10_000, 700), {
+      totalPaise: 10_700, feeNote: 'Platform fee ₹7 is non-refundable, even if the order is cancelled',
+    })
+    assert.deepEqual(orderCost(10_000, 0), { totalPaise: 10_000, feeNote: null })
   })
   test('a nonsense success body is not treated as paid', async () => {
     const r = await placeOrder(async () => ({}) as unknown as CreateResponse, baseInput())
@@ -610,5 +625,19 @@ describe('the revision note reaches the lawyer', () => {
   })
   test('no revision requested → null', () => {
     assert.equal(latestRevisionRequest([t('new', null, '2026-12-10T10:00:00Z')]), null)
+  })
+})
+
+describe('the open-offer choice', () => {
+  test('is remembered with the attempt and gone with it', () => {
+    const store = null
+    const opts = { userId: 'consent-user' }
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
+    getRequestId(store, () => '11111111-1111-4111-8111-111111111111', 's', 'l', 'coins', opts)
+    setAttemptConsent(store, 's', 'l', 'coins', false, opts)
+    markAttemptUncertain(store, 's', 'l', 'coins', opts)
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), false)
+    clearRequestId(store, 's', 'l', 'coins', opts)
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
   })
 })
