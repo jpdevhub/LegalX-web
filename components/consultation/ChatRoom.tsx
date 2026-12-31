@@ -11,7 +11,7 @@ import {
   attachmentHref,
   type ChatMessage,
 } from '@/lib/api'
-import { estimateCostPaise } from '@/lib/consultationCost'
+import { estimateCostPaise, serverCost } from '@/lib/consultationCost'
 import { formatPaise } from '@/lib/orderLogic'
 
 /**
@@ -78,8 +78,8 @@ export default function ChatRoom({
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
   const [endedAt, setEndedAt] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  // The server's own figure, once it has settled the charge.
-  const [chargedPaise, setChargedPaise] = useState<number | null>(null)
+  // The server's own figure: running, then final once it has settled the charge.
+  const [billed, setBilled] = useState<ReturnType<typeof serverCost>>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const atBottomRef = useRef(true)
@@ -98,7 +98,9 @@ export default function ChatRoom({
         setEndedAt(res.endedAt)
         setLowBalance(res.lowBalance)
         setSecondsLeft(res.secondsRemaining)
-        if (res.charged_paise != null) setChargedPaise(res.charged_paise)
+        const cost = serverCost(res, viewerRole)
+        // A poll sent before the end can land after it.
+        setBilled(prev => (prev?.final && !cost?.final ? prev : cost ?? prev))
         if (res.status === 'completed' || res.status === 'cancelled') setClosedByOther(true)
         setMessages(prev => {
           const sameLength = prev.length === res.messages.length
@@ -116,7 +118,7 @@ export default function ChatRoom({
     void pull(true)
     const id = setInterval(() => { if (!document.hidden) void pull() }, POLL_MS)
     return () => { cancelled = true; clearInterval(id) }
-  }, [consultationId])
+  }, [consultationId, viewerRole])
 
   const live = Boolean(startedAt) && !endedAt && !ended && !closedByOther
 
@@ -222,7 +224,8 @@ export default function ChatRoom({
     setEnded(true)
     try {
       const settled = await apiEndConsultation(consultationId)
-      if (settled.creditsChargedPaise != null) setChargedPaise(settled.creditsChargedPaise)
+      // It includes the platform fee, so the advocate waits for the next poll.
+      if (viewerRole === 'client' && settled.creditsChargedPaise != null) setBilled({ paise: settled.creditsChargedPaise, final: true })
     } catch { /* settled by the backstop either way */ }
   }
 
@@ -238,7 +241,7 @@ export default function ChatRoom({
   const fmt = `${String(mins).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`
   // What the server charged when it has said so, otherwise an estimate, which the
   // screen must not call final.
-  const costPaise = chargedPaise ?? (startedAt && feePerMinute ? estimateCostPaise(elapsed, feePerMinute) : null)
+  const costPaise = billed?.paise ?? (startedAt && feePerMinute ? estimateCostPaise(elapsed, feePerMinute) : null)
   const other = counterpartName || (viewerRole === 'lawyer' ? 'Client' : 'Your lawyer')
 
   if (ended) {
@@ -254,7 +257,7 @@ export default function ChatRoom({
           <p className="text-slate-400 text-sm mb-1">
             Duration <span className="text-white font-medium tabular-nums">{fmt}</span>
             {costPaise !== null && (
-              <> · {chargedPaise !== null ? 'Charged' : 'Estimated cost'} <span className="text-white font-medium">{formatPaise(costPaise)}</span></>
+              <> · {billed?.final ? 'Charged' : 'Estimated cost'} <span className="text-white font-medium">{formatPaise(costPaise)}</span></>
             )}
           </p>
           <p className="text-slate-500 text-xs mb-8">
@@ -351,7 +354,7 @@ export default function ChatRoom({
           </span>
         )}
         {(closedByOther || endedAt) && (
-          <span className="ml-auto text-slate-500">{chargedPaise !== null ? 'Final' : 'Estimate'}</span>
+          <span className="ml-auto text-slate-500">{billed?.final ? 'Final' : 'Estimate'}</span>
         )}
         </>
         )}

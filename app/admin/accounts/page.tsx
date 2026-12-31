@@ -330,7 +330,7 @@ function StatusModal({ account, onClose, onDone, onComingSoon }: {
     setBusy(true)
     setError(null)
     try {
-      await apiSetAccountStatus(account.id, suspended ? 'active' : 'suspended')
+      await apiSetAccountStatus(account.id, account.role, suspended ? 'active' : 'suspended')
       await onDone(suspended ? `${name} can sign in again.` : `${name} is suspended.`)
     } catch (err) {
       if (isEndpointMissing(err)) { onComingSoon(); return }
