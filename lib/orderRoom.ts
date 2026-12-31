@@ -6,7 +6,7 @@
 
 import { orderFetch, postFile } from './orders'
 import type { PayMethod, RazorpayHandoff } from './orderLogic'
-import type { CallState, FilingValue, RoomMessage } from './orderRoomLogic'
+import type { AddonSlot, CallState, FilingValue, Quote, RoomMessage } from './orderRoomLogic'
 
 const base = (orderId: string) => `/api/orders/${encodeURIComponent(orderId)}`
 const post = (body: unknown = {}) => ({ method: 'POST', body: JSON.stringify(body) })
@@ -15,7 +15,8 @@ const post = (body: unknown = {}) => ({ method: 'POST', body: JSON.stringify(bod
 
 export interface Revision {
   id: string
-  status: 'open' | 'replied' | 'in_review' | 'resolved'
+  /** 'extra_requested': past the free ones, waiting for the lawyer to choose. */
+  status: 'extra_requested' | 'open' | 'replied' | 'in_review' | 'resolved'
   orderedByAdmin: boolean
   note: string | null
   reply: string | null
@@ -23,6 +24,8 @@ export interface Revision {
   repliedAt: string | null
   reviewNote: string | null
   reviewRequestedAt: string | null
+  /** Set on a revision past the free ones, once it is going ahead. */
+  agreedAs?: 'free' | 'paid' | null
   outcome: string | null
   decisionNote: string | null
   resolvedAt: string | null
@@ -39,11 +42,17 @@ export interface Room {
   chat: { lastReadSeq: number; otherLastReadSeq: number; unread: number }
   call: { available: boolean; remainingSeconds: number; call: CallState | null }
   openAddons: number
+  /** The lawyer's two single-use boxes for extra work, with the most each can ask. */
+  addonSlots: AddonSlot[]
   revisionsUsed: number
   maxRevisions: number
+  freeRevisionsLeft: number
+  /** A revision past the free ones that is not settled yet. */
+  furtherRevision: { id: string; note: string | null; maxPaise: number; quote: Addon | null } | null
   revisions: Revision[]
   actions: Partial<Record<
-    'approve' | 'requestRevision' | 'requestReview' | 'payAddon' | 'deliver' | 'quoteAddon' | 'replyToRevision' | 'editFilingDetails',
+    'approve' | 'requestRevision' | 'requestReview' | 'payAddon' | 'deliver' | 'quoteAddon' | 'replyToRevision' | 'editFilingDetails' |
+    'reviseFree' | 'quoteRevision' | 'refuseRevision' | 'reportProblem',
     boolean
   >>
 }
@@ -121,9 +130,15 @@ export async function apiEndCall(orderId: string, callId: string): Promise<void>
 
 export interface Addon {
   id: string
+  /** 'revision' is the price for a revision past the free ones. */
+  kind: 'addon' | 'revision'
+  slot: number | null
+  title: string | null
+  turnaroundDays: number | null
   amountPaise: number
-  note: string
+  note: string | null
   status: 'quoted' | 'paid' | 'declined' | 'cancelled'
+  declineReason: string | null
   payMethod: string | null
   returnedPaise: number | null
   refundedAt: string | null
@@ -135,12 +150,17 @@ export async function apiGetAddons(orderId: string): Promise<Addon[]> {
   return (await orderFetch<{ addons: Addon[] }>(`${base(orderId)}/addons`)).addons
 }
 
-export async function apiQuoteAddon(orderId: string, body: { amountPaise: number; note: string; clientRequestId: string }): Promise<void> {
+export async function apiQuoteAddon(orderId: string, body: Quote & { clientRequestId: string }): Promise<void> {
   await orderFetch(`${base(orderId)}/addons`, post(body))
 }
 
-export async function apiCloseAddon(orderId: string, addonId: string, how: 'withdraw' | 'decline'): Promise<void> {
-  await orderFetch(`${base(orderId)}/addons/${encodeURIComponent(addonId)}/${how}`, post())
+export async function apiWithdrawAddon(orderId: string, addonId: string): Promise<void> {
+  await orderFetch(`${base(orderId)}/addons/${encodeURIComponent(addonId)}/withdraw`, post())
+}
+
+/** The lawyer is shown the reason. */
+export async function apiDeclineAddon(orderId: string, addonId: string, reason: string): Promise<void> {
+  await orderFetch(`${base(orderId)}/addons/${encodeURIComponent(addonId)}/decline`, post({ reason: reason.trim() }))
 }
 
 export async function apiPayAddon(
@@ -170,6 +190,19 @@ export async function apiPutFiling(orderId: string, data: Record<string, FilingV
 
 export async function apiReplyRevision(orderId: string, reply: string, documentCorrect: boolean): Promise<void> {
   await orderFetch(`${base(orderId)}/revision-reply`, post({ reply: reply.trim(), documentCorrect }))
+}
+
+/** The lawyer's answer to a revision past the free ones. */
+export async function apiReviseChoice(
+  orderId: string,
+  body: { choice: 'free' } | { choice: 'refuse'; note?: string } | ({ choice: 'quote'; clientRequestId: string } & Quote),
+): Promise<void> {
+  await orderFetch(`${base(orderId)}/revision-choice`, post(body))
+}
+
+/** Opens a dispute for an admin to look at. Either side may. */
+export async function apiReportProblem(orderId: string, reason: string): Promise<void> {
+  await orderFetch(`${base(orderId)}/report-problem`, post({ reason: reason.trim() }))
 }
 
 export async function apiRequestReview(orderId: string, note: string): Promise<void> {

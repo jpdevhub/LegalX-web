@@ -11,7 +11,7 @@ import { EmptyState, ErrorState, Modal, SkeletonRows, formatDateTime } from '@/c
 const DECISIONS: { id: ReviewDecision; label: string; detail: string }[] = [
   { id: 'approve', label: 'Approve the document', detail: 'The order completes.' },
   { id: 'free_revision', label: 'Order a free revision', detail: 'Back to the lawyer. It does not count against the client’s revisions.' },
-  { id: 'refund', label: 'Refund the client', detail: 'Full refund of the order price and every paid add-on.' },
+  { id: 'refund', label: 'Refund the client', detail: 'The order price and every paid add-on. The platform fee is kept.' },
 ]
 
 export default function AdminOrderReviewsPage() {
@@ -51,7 +51,7 @@ export default function AdminOrderReviewsPage() {
       setOutcome(!refund
         ? `Order ${active.orderNumber}: decision recorded.`
         : refund.ok
-          ? `Order ${active.orderNumber}: ${formatPaise(refund.amountPaise + (refund.addonsPaise ?? 0))} refunded to ${refund.method === 'razorpay' ? 'the original payment method' : 'LX coins'}.`
+          ? `Order ${active.orderNumber}: ${formatPaise(refund.amountPaise + (refund.addonsPaise ?? 0))} refunded to ${refund.method === 'razorpay' ? 'the client’s bank' : 'the client’s wallet'}.`
           : `Order ${active.orderNumber}: closed, but the refund did not go through yet (${refund.error}). It is retried automatically.`)
       setActive(null)
       reload()
@@ -122,8 +122,8 @@ export default function AdminOrderReviewsPage() {
                   {active.refundedPaise > 0 && ` (${formatPaise(active.refundedPaise)} already refunded)`}
                   {active.paidAddonsPaise > 0 && <>, plus <strong>{formatPaise(active.paidAddonsPaise)} in paid add-ons</strong></>}.</p>
                 <select value={method} onChange={e => { setMethod(e.target.value as RefundMethod); setConfirming(false) }} aria-label="Refund to" className="w-full h-10 px-3 rounded-lg bg-[#111318] border border-white/15 text-white text-sm">
-                  <option value="coins">Refund to LX coins</option>
-                  {active.payMethod === 'razorpay' && <option value="razorpay">Refund to the original payment method</option>}
+                  <option value="coins">Wallet (instant)</option>
+                  {active.payMethod === 'razorpay' && <option value="razorpay">Bank (5–7 days)</option>}
                 </select>
               </div>
             )}

@@ -6,7 +6,8 @@ import { useParams } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { ArrowLeft, Wallet } from 'lucide-react'
 import { apiGetAdminClient, type AdminClientDetail } from '@/lib/api'
-import { WalletAdjustModal } from '../page'
+import { WalletAdjustModal } from '@/components/admin/WalletAdjustModal'
+import { bucketLine } from '@/lib/walletText'
 import {
   StatusBadge, EmptyState, ErrorState, SkeletonRows, Toast,
   formatCurrency, formatDate, formatDateTime, fullName,
@@ -110,6 +111,7 @@ export default function AdminClientDetailPage() {
           <div className="rounded-lg bg-white/[0.03] border border-white/8 p-4">
             <p className="text-xs text-slate-500 mb-1">XCoins Balance</p>
             <p className="text-xl font-bold text-white tabular-nums">{formatCurrency(balance)}</p>
+            {data.buckets && bucketLine(data.buckets) && <p className="mt-1 text-xs text-slate-400">{bucketLine(data.buckets)}</p>}
           </div>
           <div className="rounded-lg bg-white/[0.03] border border-white/8 p-4">
             <p className="text-xs text-slate-500 mb-1">Lifetime Spend</p>

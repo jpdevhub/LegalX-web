@@ -1,9 +1,11 @@
 /**
- * Rules of the order room (chat, voice, add-ons, revisions), with no React, no
- * fetch and no imports, so they can be tested directly. The contract is
+ * Rules of the order room (chat, voice, add-ons, revisions), with no React and
+ * no fetch, so they can be tested directly. The contract is
  * legalX-backend/docs/API_ORDER_ROOM.md; who may do what comes from the server's
  * `room.actions`, never from here.
  */
+
+import { formatPaise, parseRupeesToPaise } from './orderLogic.ts'
 
 // ── Shapes ────────────────────────────────────────────────────────────────────
 
@@ -137,11 +139,76 @@ export function orderAlerts(orders: readonly AlertOrder[], notices: readonly Ale
 // ── Add-ons ───────────────────────────────────────────────────────────────────
 
 export function addonView(a: { status: string; refundedAt: string | null }): { label: string; open: boolean } {
-  if (a.status === 'quoted') return { label: 'Quoted', open: true }
+  if (a.status === 'quoted') return { label: 'Waiting for an answer', open: true }
   if (a.status === 'paid') return { label: a.refundedAt ? 'Refunded' : 'Paid', open: false }
   if (a.status === 'declined') return { label: 'Declined', open: false }
   if (a.status === 'cancelled') return { label: 'Withdrawn', open: false }
   return { label: a.status, open: false }
+}
+
+/** The least a client writes when declining. The server checks it too. */
+export const MIN_DECLINE_REASON = 10
+export const canDecline = (reason: string): boolean => reason.trim().length >= MIN_DECLINE_REASON
+
+export interface AddonSlot { slot: number; maxPaise: number; state: 'open' | 'locked' | 'used'; addonId: string | null }
+
+/** What one of the lawyer's two boxes says above its form. Nothing once it is used. */
+export function slotText(slot: AddonSlot, canQuote: boolean): string | null {
+  if (slot.state === 'used') return null
+  if (slot.state === 'locked') return `Opens once request ${slot.slot - 1} is used. Up to ${formatPaise(slot.maxPaise)}.`
+  if (!canQuote) return 'A request can be sent only while you are working on the order.'
+  return `Up to ${formatPaise(slot.maxPaise)}. The client accepts or declines, and either way this box is used up. The same work cannot be asked for again.`
+}
+
+export interface QuoteDraft { title: string; amount: string; days: string; note: string }
+export interface Quote { title?: string; amountPaise: number; turnaroundDays: number; note?: string }
+export type QuoteCheck = { ok: true; quote: Quote } | { ok: false; message: string }
+
+/** `maxPaise` is the server's. A revision has no name of its own, and may go without a note. */
+export function checkQuote(kind: 'addon' | 'revision', draft: QuoteDraft, maxPaise: number): QuoteCheck {
+  const addon = kind === 'addon'
+  const title = draft.title.trim()
+  const note = draft.note.trim()
+  const amountPaise = parseRupeesToPaise(draft.amount)
+  const days = /^\d{1,2}$/.test(draft.days.trim()) ? Number(draft.days.trim()) : 0
+  const bad = (message: string): QuoteCheck => ({ ok: false, message })
+  if (addon && (title.length < 3 || title.length > 80)) return bad('Name the work in 3 to 80 characters.')
+  if (!amountPaise) return bad('Enter the price in rupees, for example 200.')
+  if (amountPaise > maxPaise) return bad(`This can be ${formatPaise(maxPaise)} at most.`)
+  if (days < 1 || days > 60) return bad('Enter 1 to 60 days.')
+  if (addon && !note) return bad('Say what the extra work is.')
+  if (note.length > 1000) return bad('Keep the details under 1000 characters.')
+  return { ok: true, quote: { ...(addon ? { title } : {}), amountPaise, turnaroundDays: days, ...(note ? { note } : {}) } }
+}
+
+// ── Revisions past the free ones ──────────────────────────────────────────────
+
+/** Where a further revision stands, and whether the reader is the one to act. */
+export function furtherText(
+  role: 'client' | 'lawyer',
+  quote: { status: string; amountPaise: number; declineReason: string | null } | null,
+): { text: string; yourMove: boolean } {
+  const lawyer = role === 'lawyer'
+  if (quote?.status === 'quoted') {
+    return lawyer
+      ? { text: `You asked ${formatPaise(quote.amountPaise)}. Waiting for the client to accept or decline.`, yourMove: false }
+      : { text: 'Your lawyer has sent a price for this revision. Work starts once you accept and pay.', yourMove: true }
+  }
+  if (quote?.status === 'declined') {
+    return lawyer
+      ? { text: `The client declined ${formatPaise(quote.amountPaise)}.${quote.declineReason ? ` Reason: ${quote.declineReason}` : ''}`, yourMove: true }
+      : { text: 'You declined the price. Your lawyer can still do it free, or refuse it.', yourMove: false }
+  }
+  return lawyer
+    ? { text: 'The free revisions are used. This one is your choice.', yourMove: true }
+    : { text: 'Your lawyer will either do it free or send you a price.', yourMove: false }
+}
+
+/** What asking for a change will do now. */
+export function revisionsLeftText(left: number, max: number): string {
+  return left > 0
+    ? `${left} of ${max} free revisions left.`
+    : `You have used your ${max} free revisions. For another, your lawyer can do it free or send you a price, up to your order price.`
 }
 
 // ── Checkout ──────────────────────────────────────────────────────────────────

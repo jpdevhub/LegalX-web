@@ -322,7 +322,10 @@ function StatusModal({ account, onClose, onDone, onComingSoon }: {
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [reason, setReason] = useState('')
   const suspended = account?.status === 'suspended'
+  // The backend keeps the reason for a client's suspension.
+  const needsReason = !suspended && account?.role !== 'lawyer'
   const name = fullName(account?.first_name, account?.last_name, account?.email ?? 'account')
 
   const submit = async () => {
@@ -330,7 +333,7 @@ function StatusModal({ account, onClose, onDone, onComingSoon }: {
     setBusy(true)
     setError(null)
     try {
-      await apiSetAccountStatus(account.id, account.role, suspended ? 'active' : 'suspended')
+      await apiSetAccountStatus(account.id, account.role, suspended ? 'active' : 'suspended', needsReason ? reason.trim() : undefined)
       await onDone(suspended ? `${name} can sign in again.` : `${name} is suspended.`)
     } catch (err) {
       if (isEndpointMissing(err)) { onComingSoon(); return }
@@ -346,6 +349,12 @@ function StatusModal({ account, onClose, onDone, onComingSoon }: {
           ? 'They will be able to sign in and use their account again.'
           : 'They will not be able to sign in until you unsuspend them. Their records are kept.'}
       </p>
+      {needsReason && (
+        <label className="block mt-4 text-xs font-semibold text-slate-300 uppercase tracking-wide">Reason (required)
+          <textarea value={reason} onChange={e => setReason(e.target.value)} rows={3} maxLength={500} disabled={busy}
+            className="mt-1.5 w-full px-3.5 py-2.5 rounded-lg bg-white/8 border border-white/15 text-white text-sm font-normal normal-case tracking-normal focus:outline-none focus:border-[#C9A227]/60 resize-none" />
+        </label>
+      )}
       {error && <p className="mt-3 text-xs text-rose-400">{error}</p>}
       <div className="mt-5 flex gap-3">
         <button
@@ -357,7 +366,7 @@ function StatusModal({ account, onClose, onDone, onComingSoon }: {
         </button>
         <button
           onClick={submit}
-          disabled={busy}
+          disabled={busy || (needsReason && reason.trim().length < 3)}
           className={`flex-1 h-11 rounded-lg font-bold text-sm transition-colors disabled:opacity-60 ${
             suspended ? 'bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14]' : 'bg-rose-500 hover:bg-rose-400 text-white'
           }`}

@@ -84,7 +84,7 @@ export function LawyerPicker({ doc }: { doc: LegalDocument }) {
           </li>
           <li className="bg-white dark:bg-white/5 border border-hairline dark:border-white/10 rounded-md p-4">
             <strong className="text-ink dark:text-white block mb-0.5">{windowText === 'the acceptance window' ? 'Time to accept' : `${windowText} to accept`}</strong>
-            The lawyer has {windowText} to accept. Until then you can cancel and choose your refund: LX coins (default) or your original payment.
+            The lawyer has {windowText} to accept. Until then you can cancel and get the document price back.
           </li>
           <li className="bg-white dark:bg-white/5 border border-hairline dark:border-white/10 rounded-md p-4">
             <strong className="text-ink dark:text-white block mb-0.5">Government fee is separate</strong>

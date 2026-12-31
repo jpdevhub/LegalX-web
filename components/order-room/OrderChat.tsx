@@ -174,7 +174,7 @@ export function OrderChat({ orderId, room, onChanged }: { orderId: string; room:
         className="max-h-[420px] min-h-[120px] overflow-y-auto rounded-lg bg-surface-soft dark:bg-black/30 p-3 space-y-2"
         aria-live="polite"
       >
-        {hasOlder && <button onClick={() => void older()} disabled={busy !== null} className="block mx-auto text-[12px] underline text-muted">Show earlier messages</button>}
+        {hasOlder && <button onClick={() => void older()} disabled={busy !== null} className="block mx-auto text-[12px] underline text-muted">Load older messages</button>}
         {messages.length === 0 && <p className={`${small} text-center py-6`}>No messages yet.</p>}
         {messages.map(m => (
           <div key={m.id} className={`flex ${m.mine ? 'justify-end' : 'justify-start'}`}>
