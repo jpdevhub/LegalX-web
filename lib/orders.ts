@@ -37,6 +37,10 @@ export interface AppConfig {
   document_min_price_paise: number
   platform_fee_rate: number
   deliverable_max_mb: number
+  /** These three are absent from a backend that charges no platform fee and bills by the second. */
+  order_platform_fee_paise?: number
+  consultation_platform_fee_paise?: number
+  billing_grace_seconds?: number
 }
 
 export interface ServiceLawyer {
@@ -75,6 +79,8 @@ export interface OrderSummary {
   /** Set while no lawyer has the order and other verified lawyers may take it. */
   openOffer?: { expiresAt: string } | null
   createdAt: string
+  /** Absent from a backend that charges no platform fee. */
+  receipt_summary?: { base_charge_paise: number; platform_fee_paise: number; total_charged_paise: number }
 }
 
 export interface OrderDetail extends OrderSummary {
