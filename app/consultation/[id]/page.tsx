@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { motion } from 'framer-motion'
-import { apiGetConsultationToken, apiSubmitReview, type AgoraSession } from '@/lib/api'
+import { ApiError, apiGetConsultationToken, apiSubmitReview, type AgoraSession } from '@/lib/api'
+import TopUpPanel, { holdKey, rememberHold } from '@/components/consultation/TopUpPanel'
 
 // Agora must be loaded client-side only (no SSR support)
 const ChatRoom = dynamic(() => import('@/components/consultation/ChatRoom'), { ssr: false })
@@ -37,6 +38,8 @@ export default function ConsultationPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [showReview, setShowReview] = useState(false)
+  /** Reopened after the paid time ran out: what is needed to top up from here. */
+  const [topUp, setTopUp] = useState<{ fee: number; held: number } | null>(null)
 
   // Credentials come from the backend over the authenticated cookie, never
   // from the URL. A token in a query string leaks through browser history,
@@ -47,9 +50,20 @@ export default function ConsultationPage() {
     ;(async () => {
       try {
         const s = await apiGetConsultationToken(id)
-        if (!cancelled) setSession(s)
+        if (cancelled) return
+        setSession(s)
+        // No session comes back once the money is used up, so keep the two
+        // numbers a top-up needs for a reload during the grace. Not secrets.
+        if (s.role === 'client' && s.feePerMinute && s.heldMinutes != null) {
+          rememberHold(id, s.feePerMinute, s.heldMinutes)
+        }
       } catch (err: any) {
-        if (!cancelled) setError(err?.message || 'Could not join this consultation.')
+        if (cancelled) return
+        setError(err?.message || 'Could not join this consultation.')
+        if (err instanceof ApiError && err.code === 'BALANCE_EXHAUSTED' && !err.body.closed) {
+          const saved = sessionStorage.getItem(holdKey(id))
+          if (saved) setTopUp(JSON.parse(saved))
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -81,6 +95,11 @@ export default function ConsultationPage() {
         </div>
         <h2 className="text-white font-semibold mb-2">Can’t join this session</h2>
         <p className="text-slate-400 text-sm mb-5">{error ?? 'This consultation is unavailable.'}</p>
+        {topUp && (
+          <div className="flex justify-center mb-5">
+            <TopUpPanel consultationId={id} feePerMinute={topUp.fee} heldMinutes={topUp.held} onExtended={() => window.location.reload()} />
+          </div>
+        )}
         <button
           onClick={() => router.push(session?.role === 'lawyer' ? '/lawyer-dashboard/consultations' : '/talk-to-lawyer')}
           className="px-5 py-2.5 rounded-lg bg-[#C9A227] text-[#060810] font-semibold text-sm"
@@ -118,6 +137,9 @@ export default function ConsultationPage() {
       appId={session.agoraAppId}
       type={session.type}
       viewerRole={session.role}
+      feePerMinute={session.feePerMinute ?? undefined}
+      heldMinutes={session.heldMinutes}
+      startedAt={session.startedAt}
       onEnded={handleEnded}
     />
   )

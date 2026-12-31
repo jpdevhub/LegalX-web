@@ -7,7 +7,7 @@ import {
   clearRequestId, createSubmitGate, formatPaise, getRequestId, isAttemptUncertain, lawyerActions,
   loadPendingPayment, markAttemptUncertain, requestKeyName, parseRupeesToPaise, placeOrder, queueTabFor,
   refundChoices, refundState, savePendingPayment, sortLawyers, takeHomePreviewPaise, toLoadState,
-  validateDeliverable, validateOfferingPrice, validateRating,
+  validateDeliverable, validateOfferingPrice, validateRating, getAttemptConsent, setAttemptConsent,
   type CreateResponse, type KeyValueStore, type PendingRecord, type PlaceOrderInput,
 } from './orderLogic.ts'
 
@@ -40,6 +40,7 @@ const baseInput = (over: Partial<PlaceOrderInput> = {}): PlaceOrderInput => ({
   payMethod: 'coins',
   expectedPricePaise: 49_900,
   clientRequestId: uuid(),
+  openOfferConsent: false,
   ...over,
 })
 
@@ -610,5 +611,19 @@ describe('the revision note reaches the lawyer', () => {
   })
   test('no revision requested → null', () => {
     assert.equal(latestRevisionRequest([t('new', null, '2026-12-10T10:00:00Z')]), null)
+  })
+})
+
+describe('the open-offer choice', () => {
+  test('is remembered with the attempt and gone with it', () => {
+    const store = null
+    const opts = { userId: 'consent-user' }
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
+    getRequestId(store, () => '11111111-1111-4111-8111-111111111111', 's', 'l', 'coins', opts)
+    setAttemptConsent(store, 's', 'l', 'coins', false, opts)
+    markAttemptUncertain(store, 's', 'l', 'coins', opts)
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), false)
+    clearRequestId(store, 's', 'l', 'coins', opts)
+    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
   })
 })

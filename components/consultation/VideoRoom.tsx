@@ -23,7 +23,9 @@ import AgoraRTC, {
   ICameraVideoTrack,
   IMicrophoneAudioTrack,
 } from 'agora-rtc-sdk-ng'
-import { apiFetch, apiReportMediaConnected } from '@/lib/api'
+import { ApiError, apiFetch, apiGetConsultationToken, apiReportMediaConnected } from '@/lib/api'
+import { renewDelayMs } from '@/lib/orderRoomLogic'
+import TopUpPanel, { rememberHold } from './TopUpPanel'
 
 AgoraRTC.setLogLevel(4) // NONE in production to prevent console noise
 
@@ -58,6 +60,11 @@ interface VideoRoomProps {
   type: ConsultType
   /** Whose seat this is — drives the waiting-room copy. */
   viewerRole?: 'client' | 'lawyer'
+  feePerMinute?: number
+  /** Whole minutes paid for when the room opened. */
+  heldMinutes?: number
+  /** Set when the billing clock was already running as the room opened. */
+  startedAt?: string | null
   /** Fired once the local user has left, so the page can prompt for a review. */
   onEnded?: () => void
 }
@@ -142,7 +149,7 @@ function VideoTile({
 }
 
 // ── Main VideoRoom ─────────────────────────────────────────────────────────────
-export default function VideoRoom({ consultationId, channel, token, uid, appId, type, viewerRole = 'client', onEnded }: VideoRoomProps) {
+export default function VideoRoom({ consultationId, channel, token, uid, appId, type, viewerRole = 'client', feePerMinute, heldMinutes, startedAt, onEnded }: VideoRoomProps) {
   const router = useRouter()
   const timer = useTimer()
   const clientRef = useRef<IAgoraRTCClient | null>(null)
@@ -172,6 +179,23 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
   const [camEnabled,  setCamEnabled]  = useState(type === 'video')
   const [ending, setEnding] = useState(false)
   const [ended,  setEnded]  = useState(false)
+
+  // Paid time, as the server last reported it.
+  const [held, setHeld] = useState(heldMinutes ?? null)
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
+  /** Set while the paid time is used up and a top-up can still save the call. */
+  const [graceLeft, setGraceLeft] = useState<number | null>(null)
+  const outOfTime = graceLeft !== null
+  // Also true when reloading into a running consultation: the other side may
+  // have gone while this page was away, and no `user-left` will ever say so.
+  const [resumed, setResumed] = useState(Boolean(startedAt))
+  /** Bumped to fetch the session now rather than at the next turn. */
+  const [refreshKey, setRefreshKey] = useState(0)
+  const refresh = useCallback(() => setRefreshKey(k => k + 1), [])
+  const joinedRef = useRef(false)
+  const tokenExpiredRef = useRef(false)
+  const outOfTimeRef = useRef(false)
+  const tracksRef = useRef<(ILocalAudioTrack | ILocalVideoTrack)[]>([])
 
   const isVideo = type === 'video'
   const isVoice = type === 'voice' || type === 'video'
@@ -270,6 +294,14 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
           setOtherLeft(false)
           setLeaveReason(null)
         })
+        rtc.on('token-privilege-will-expire', refresh)
+        // Agora drops us when the token runs out; the next refresh rejoins.
+        rtc.on('token-privilege-did-expire', () => {
+          tokenExpiredRef.current = true
+          setRemoteUsers([])
+          setRemoteHasVideo(false)
+          refresh()
+        })
         rtc.on('connection-state-change', (state) => {
           if (state === 'CONNECTED') setConnState('connected')
           if (state === 'DISCONNECTED') setConnState('disconnected')
@@ -298,9 +330,11 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
 
         // Publish tracks
         const tracks = [audioTrack, videoTrack].filter(Boolean) as (ILocalAudioTrack | ILocalVideoTrack)[]
+        tracksRef.current = tracks
         if (tracks.length) await rtc.publish(tracks)
         if (cancelled) return releaseTracks()
 
+        joinedRef.current = true
         setConnState('connected')
       } catch (err: any) {
         // An aborted join is what teardown looks like from inside init, not a
@@ -415,12 +449,9 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
     setCamEnabled(next)
   }, [localVideo, camEnabled])
 
-  const endCall = useCallback(async () => {
-    setEnding(true)
+  /** Leaves the room on this side. The consultation is already closed, or closing. */
+  const leaveRoom = useCallback(async () => {
     try {
-      // Notify backend the session ended
-      await apiFetch(`/api/consultations/${consultationId}/end`, { method: 'POST' })
-        .catch(() => {}) // non-blocking — don't fail if endpoint not yet implemented
       localAudio?.close()
       localVideo?.close()
       await clientRef.current?.leave().catch(() => {})
@@ -431,20 +462,116 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
       setEnded(true)
       onEnded?.()
     }
-  }, [consultationId, localAudio, localVideo, timer, onEnded])
+  }, [localAudio, localVideo, timer, onEnded])
+  // Read through a ref by the refresh loop: leaveRoom is new on every tick of
+  // the call timer, and as a dependency it would restart the loop each second.
+  const leaveRoomRef = useRef(leaveRoom)
+  useEffect(() => { leaveRoomRef.current = leaveRoom })
+
+  /**
+   * `peer_left` says the room emptied by itself rather than someone hanging up,
+   * so the server keeps a consultation that has only run out of paid time open
+   * long enough to be topped up.
+   */
+  const endCall = useCallback(async (reason?: 'peer_left') => {
+    setEnding(true)
+    const res = await apiFetch<{ stillOpen?: boolean }>(`/api/consultations/${consultationId}/end`, {
+      method: 'POST',
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
+    }).catch(() => null) // the server's sweep closes it if this never arrives
+    if (res?.stillOpen) {
+      outOfTimeRef.current = true
+      setGraceLeft(g => g ?? 120)
+      setEnding(false)
+      refresh()
+      return
+    }
+    await leaveRoom()
+  }, [consultationId, leaveRoom, refresh])
+
+  /**
+   * Keeps the Agora token and the paid time current. A token only lasts as long
+   * as the money does, so a top-up is worth nothing until a new one is applied,
+   * on both sides of the call.
+   */
+  useEffect(() => {
+    if (ended || ending) return
+    let cancelled = false
+    let timeout: ReturnType<typeof setTimeout>
+
+    const tick = async () => {
+      let next = 5_000
+      try {
+        const s = await apiGetConsultationToken(consultationId)
+        if (cancelled) return
+        const rtc = clientRef.current
+        if (rtc && joinedRef.current) {
+          if (tokenExpiredRef.current) {
+            await rtc.leave().catch(() => {})
+            await rtc.join(appId, channel, s.token, uid)
+            tokenExpiredRef.current = false
+            if (tracksRef.current.length) await rtc.publish(tracksRef.current)
+          } else {
+            await rtc.renewToken(s.token)
+          }
+        }
+        if (cancelled) return
+        if (outOfTimeRef.current) {
+          outOfTimeRef.current = false
+          setGraceLeft(null)
+          setOtherLeft(false)
+          setLeaveReason(null)
+          setResumed(true)
+        }
+        setHeld(s.heldMinutes ?? null)
+        const left = s.startedAt ? s.secondsRemaining ?? null : null
+        setSecondsLeft(left)
+        next = left !== null && left <= 120 ? 5_000 : 20_000
+        if (s.tokenTtlSeconds) next = Math.min(next, renewDelayMs(s.tokenTtlSeconds))
+      } catch (err) {
+        if (cancelled) return
+        if (err instanceof ApiError && err.code === 'BALANCE_EXHAUSTED' && !err.body.closed) {
+          outOfTimeRef.current = true
+          setGraceLeft(Number(err.body.graceSecondsRemaining) || 0)
+        } else if (err instanceof ApiError && (err.status === 400 || err.code === 'BALANCE_EXHAUSTED')) {
+          void leaveRoomRef.current() // closed on the server
+          return
+        }
+      }
+      if (!cancelled) timeout = setTimeout(() => void tick(), next)
+    }
+
+    timeout = setTimeout(() => void tick(), refreshKey ? 0 : 3_000)
+    return () => { cancelled = true; clearTimeout(timeout) }
+  }, [consultationId, appId, channel, uid, ended, ending, refreshKey, callRunning])
+
+  useEffect(() => {
+    if (viewerRole === 'client' && feePerMinute && held !== null) rememberHold(consultationId, feePerMinute, held)
+  }, [consultationId, viewerRole, feePerMinute, held])
+
+  // After a top-up or a reload the other side should be straight back. If they
+  // are not, the meter must not run on an empty room.
+  useEffect(() => {
+    if (!resumed || outOfTime || ended || ending || callRunning || connState !== 'connected') return
+    const id = setTimeout(() => {
+      // In the channel but not yet publishing still counts as there.
+      if (!clientRef.current?.remoteUsers?.length) void endCall('peer_left')
+    }, 30_000)
+    return () => clearTimeout(id)
+  }, [resumed, outOfTime, ended, ending, callRunning, connState]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once the other side has gone the call is over for whoever is left. A
   // deliberate hang-up ends it at once; a dropped connection waits, because a
   // reconnect inside that window is common and ending the call would bill it.
   useEffect(() => {
-    if (!otherLeft || ended || ending) return
+    if (!otherLeft || ended || ending || outOfTime) return
 
     // Deferred even for a deliberate quit, so the effect never sets state as
     // it runs; the delay is only long enough to leave the render pass.
     const delay = leaveReason === 'quit' ? 50 : 10_000
-    const id = setTimeout(() => { void endCall() }, delay)
+    const id = setTimeout(() => { void endCall('peer_left') }, delay)
     return () => clearTimeout(id)
-  }, [otherLeft, leaveReason, ended, ending]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [otherLeft, leaveReason, ended, ending, outOfTime]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Ended screen ──────────────────────────────────────────────────────────────
   if (ended) {
@@ -541,6 +668,23 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
         </div>
       </div>
 
+      {/* Paid time running out, or out */}
+      {(outOfTime || (viewerRole === 'client' && secondsLeft !== null && secondsLeft <= 120)) && (
+        <div className="flex flex-col items-center gap-2 px-4 py-2.5 bg-[#C9A227]/10 border-b border-[#C9A227]/25 z-30">
+          <p role="alert" className="text-xs text-amber-200 text-center">
+            {!outOfTime
+              ? `About ${Math.max(1, Math.ceil((secondsLeft ?? 0) / 10) * 10)}s of balance left.`
+              : viewerRole === 'lawyer'
+                ? 'The client’s paid time is used up. Waiting for a top-up.'
+                : `Your paid time is used up. Top up within about ${Math.max(10, Math.ceil((graceLeft ?? 0) / 10) * 10)}s to continue.`}
+          </p>
+          {viewerRole === 'client' && feePerMinute && held !== null && (
+            <TopUpPanel consultationId={consultationId} feePerMinute={feePerMinute} heldMinutes={held}
+              onExtended={minutes => { setHeld(minutes); refresh() }} />
+          )}
+        </div>
+      )}
+
       {/* Video area */}
       <div className="flex-1 relative overflow-hidden">
 
@@ -580,7 +724,9 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
                       : (viewerRole === 'lawyer' ? 'Waiting for the client to join…' : 'Waiting for the lawyer to join…')}
                   </p>
                   <p className="text-slate-500 text-sm">
-                    {otherLeft
+                    {outOfTime
+                      ? 'The call is on hold until the balance is topped up.'
+                      : otherLeft
                       ? leaveReason === 'quit'
                         ? 'Ending the call…'
                         : 'Connection lost. Waiting a few seconds in case they return.'
@@ -625,7 +771,9 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
               <p className="text-slate-400 text-sm">
                 {remoteUsers.length > 0
                   ? `Voice call in progress — ${timer.fmt}`
-                  : otherLeft
+                  : outOfTime
+                    ? 'The call is on hold until the balance is topped up.'
+                    : otherLeft
                     ? leaveReason === 'quit'
                       ? 'Ending the call…'
                       : 'Connection lost. Waiting a few seconds in case they return.'
@@ -686,7 +834,7 @@ export default function VideoRoom({ consultationId, channel, token, uid, appId, 
 
         {/* End call */}
         <button
-          onClick={endCall}
+          onClick={() => void endCall()}
           disabled={ending}
           className="w-14 h-14 rounded-full bg-rose-500 hover:bg-rose-600 flex items-center justify-center text-white transition-all shadow-lg shadow-rose-500/30 disabled:opacity-60"
           title="End consultation"

@@ -29,7 +29,7 @@ import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ConsultIcon } from '@/components/ui/ConsultIcons'
-import { apiFetch, apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled } from '@/lib/api'
+import { apiFetch, apiCheckSession, apiGetWallet, openRazorpayCheckout, CheckoutCancelled, ApiError } from '@/lib/api'
 import type { ApiLawyer } from '@/lib/api'
 
 const CONSULT_TYPES = [
@@ -133,11 +133,8 @@ export function BookingWidget({
       })
 
       if (initiateData.fundedBy === 'balance') {
-        router.push(
-          `/consultation/${initiateData.consultationId}` +
-          `?channel=${initiateData.channelName}&token=${initiateData.authToken}` +
-          `&uid=${initiateData.uid}&appId=${initiateData.agoraAppId}&type=${type}`
-        )
+        // The room fetches its own credentials; a token in the URL would sit in history.
+        router.push(`/consultation/${initiateData.consultationId}`)
         return
       }
 
@@ -174,9 +171,7 @@ export function BookingWidget({
               razorpayPaymentId: response.razorpay_payment_id,
             }),
           })
-          router.push(
-            `/consultation/${tokenData.consultationId}?channel=${tokenData.channelName}&token=${tokenData.authToken}&uid=${tokenData.uid}&appId=${tokenData.agoraAppId}&type=${type}`
-          )
+          router.push(`/consultation/${tokenData.consultationId}`)
         },
       })
     } catch (err: any) {
@@ -185,9 +180,9 @@ export function BookingWidget({
       // reaches here with the gateway's own reason instead of silence.
       if (err instanceof CheckoutCancelled) {
         setStep('idle')
-      } else if (/free credit|payment providers/i.test(msg)) {
-        // Out of free credit and the gateway is off. Not an error the client
-        // can do anything about, so it reads as a notice rather than a failure.
+      } else if ((err instanceof ApiError && err.code === 'OUT_OF_CREDIT') || /free credit|payment providers/i.test(msg)) {
+        // Not enough in the wallet. A top-up fixes it, so it reads as a next
+        // step rather than a failure.
         setErrMsg(msg)
         setStep('payments-paused')
       } else {
@@ -285,7 +280,7 @@ export function BookingWidget({
             href="/wallet"
             className="inline-block px-4 h-9 leading-9 rounded-sm bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14] font-bold text-xs transition-colors"
           >
-            Add money to wallet
+            Top up wallet
           </Link>
         </div>
       )}

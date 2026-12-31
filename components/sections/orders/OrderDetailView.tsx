@@ -15,6 +15,8 @@ import {
   toLoadState, validateRating, validateRevisionNote, type LoadState, type RefundMethod,
 } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, formatWhen, serviceTitle } from './OrderBits'
+import { RoomSections } from '@/components/order-room/RoomSections'
+import { useRoom } from '@/components/order-room/useRoom'
 
 interface Loaded { order: OrderDetail; timeline: OrderTimelineEntry[] }
 
@@ -83,6 +85,19 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   }, [orderId])
 
   const { session, retry } = useSessionCheck()
+  // Chat, calls, add-ons and revisions. Its `actions` decide the buttons; if it
+  // cannot be read, the order's own status does.
+  const { room, refresh } = useRoom(orderId, state.status === 'ok')
+
+  // The room poll notices changes first (delivered, taken, sent for review).
+  const shown = state.status === 'ok' ? state.data.order : null
+  const stale = room && shown && (room.orderStatus !== shown.status || room.underReview !== Boolean(shown.underReview))
+    ? `${room.orderStatus}|${room.underReview}` : null
+  useEffect(() => {
+    if (!stale) return
+    const t = setTimeout(() => { void load({ silent: true }) }, 0)
+    return () => clearTimeout(t)
+  }, [stale, load])
 
   useEffect(() => {
     if (session?.status === 'signed-out') router.replace(`/login?redirect_to=${encodeURIComponent(`/orders/${orderId}`)}`)
@@ -109,6 +124,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       // Always re-read: after an error the order may already have moved on
       // (for example, the lawyer accepted just as you pressed cancel).
       await load({ silent: true })
+      refresh()
       gate.current.leave()
       if (mounted.current) { setActing(null); setConfirm(null) }
     }
@@ -151,12 +167,15 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   // Approving closes the order, so it is offered only once the person can
   // actually see that there is a file to approve.
   const filesReady = files?.status === 'ok' && files.data.length > 0
+  const mayApprove = room ? room.actions.approve === true : canApprove(order)
+  const mayRevise = room ? room.actions.requestRevision === true : canRequestRevision(order)
+  const offered = order.openOffer ?? null
 
   return (
     <Shell>
       {justPlaced && order.status === 'new' && (
         <div role="status" className="mb-6 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-4 text-body-sm text-emerald-800 dark:text-emerald-300">
-          <strong>Your order has been placed.</strong> {order.counterpartyName ?? 'Your lawyer'} has been notified and will accept it shortly.
+          <strong>Your order has been placed.</strong> {order.counterpartyName ?? 'Your lawyer'} has been notified.
         </div>
       )}
 
@@ -173,23 +192,35 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
           <StatusBadge status={order.status} />
         </div>
         <dl className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-5 text-body-sm">
-          <div><dt className="text-label-caps text-muted">Lawyer</dt><dd className="text-ink dark:text-white font-medium">{order.counterpartyName ?? '—'}</dd></div>
-          <div><dt className="text-label-caps text-muted">Price paid</dt><dd className="text-ink dark:text-white font-medium">{order.pricePaise != null ? formatPaise(order.pricePaise) : '—'}</dd></div>
+          <div><dt className="text-label-caps text-muted">Lawyer</dt><dd className="text-ink dark:text-white font-medium">{order.counterpartyName ?? (offered ? 'Waiting for another lawyer' : '—')}</dd></div>
+          <div><dt className="text-label-caps text-muted">Price paid</dt><dd className="text-ink dark:text-white font-medium">{(order.paidPaise ?? order.pricePaise) != null ? formatPaise((order.paidPaise ?? order.pricePaise)!) : '—'}</dd></div>
           <div><dt className="text-label-caps text-muted">Paid with</dt><dd className="text-ink dark:text-white font-medium">{order.payMethod === 'coins' ? 'LX coins' : order.payMethod === 'razorpay' ? 'UPI / card / netbanking' : '—'}</dd></div>
         </dl>
+        {Boolean(order.offerCreditPaise) && (
+          <p className="text-body-sm text-body-text dark:text-slate-300 mt-3">
+            Your new lawyer’s price is {order.pricePaise != null ? formatPaise(order.pricePaise) : 'lower'}. The difference of {formatPaise(order.offerCreditPaise!)} was returned to you as LX coins.
+          </p>
+        )}
       </div>
 
       {/* Acceptance countdown + cancel */}
       {order.status === 'new' && (
         <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="accept-h">
-          <h2 id="accept-h" className="text-display-md text-ink dark:text-white mb-1">Waiting for your lawyer to accept</h2>
+          <h2 id="accept-h" className="text-display-md text-ink dark:text-white mb-1">{offered ? 'Open to other verified lawyers' : 'Waiting for your lawyer to accept'}</h2>
           <p className="text-body-sm text-body-text dark:text-slate-400">
-            {cd?.label
+            {offered
+              ? `Your first lawyer could not take this order. Another verified lawyer can accept it until ${formatWhen(offered.expiresAt)}. If nobody does, you are refunded in full. You can also cancel now. The new lawyer will not see earlier chat or files, so please send any files again.`
+              : cd?.label
               ? (cd.expired
                 ? 'The acceptance window has ended. You can still cancel below and get your money back.'
                 : <>Time left for the lawyer to accept: <strong className="text-ink dark:text-white">{cd.label}</strong>. If they do not accept in time, you can cancel for a refund.</>)
               : 'The lawyer has a limited time to accept. Until they do, you can cancel for a refund.'}
           </p>
+          {!offered && order.openOfferConsent !== undefined && (
+            <p className="text-[12px] text-muted mt-2">
+              You chose: if this lawyer cannot take it, {order.openOfferConsent ? 'offer it to another verified lawyer' : 'refund me'}.
+            </p>
+          )}
 
           {canCancel(order) && confirm !== 'cancel' && (
             <button onClick={() => setConfirm('cancel')} disabled={busy} className="mt-4 border border-red-300 text-red-700 dark:text-red-300 dark:border-red-700 font-semibold px-5 py-2.5 rounded-md text-body-sm disabled:opacity-60">
@@ -248,8 +279,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       )}
       {order.status === 'awaiting_client' && (
         <Callout>
-          Your lawyer has asked for more information. Replying here is not available yet — please{' '}
-          <Link href="/account" className="underline font-semibold">open a support ticket</Link> and we will pass it on.
+          Your lawyer has asked for more information. <a href="#chat" className="underline font-semibold">Reply in the chat</a>.
         </Callout>
       )}
 
@@ -300,7 +330,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       )}
 
       {/* Review: revise or approve */}
-      {order.status === 'delivered' && (
+      {order.status === 'delivered' && !order.underReview && (
         <section className="rounded-xl border border-hairline dark:border-white/10 p-6 mb-6" aria-labelledby="review-h">
           <h2 id="review-h" className="text-display-md text-ink dark:text-white mb-1">Review your document</h2>
           <p className="text-body-sm text-body-text dark:text-slate-400 mb-4">
@@ -313,7 +343,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
               <p className="text-[12px] text-muted mb-3">
                 {left > 0 ? `${left} of ${order.maxRevisions} revisions left.` : `You have used all ${order.maxRevisions} revisions.`}
               </p>
-              {canRequestRevision(order) ? (
+              {mayRevise ? (
                 <>
                   <textarea
                     value={revisionNote}
@@ -322,7 +352,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
                     rows={4}
                     disabled={busy}
                     aria-label="What should be changed"
-                    placeholder="What should your lawyer change? Be specific — this note is the only way to tell them."
+                    placeholder="What should your lawyer change? Be specific."
                     className="w-full px-3 py-2 text-body-sm text-ink dark:text-white border border-hairline dark:border-white/15 rounded-md bg-white dark:bg-white/5 focus:outline-none focus:border-primary"
                   />
                   {confirm !== 'revision' ? (
@@ -361,7 +391,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
             <div className="rounded-lg bg-surface-soft dark:bg-white/5 p-4">
               <p className="font-semibold text-ink dark:text-white mb-1">Approve</p>
               <p className="text-[12px] text-muted mb-3">Tell your lawyer you are satisfied. This closes the order — you cannot request revisions afterwards.</p>
-              {canApprove(order) && !filesReady && (
+              {mayApprove && !filesReady && (
                 <p className="text-body-sm text-body-text dark:text-slate-400">
                   {files?.status === 'error'
                     ? 'Approving is available once your document has loaded above — use “Try again” there.'
@@ -370,7 +400,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
                       : 'Your document is loading — you can approve once you can see it above.'}
                 </p>
               )}
-              {canApprove(order) && filesReady && confirm !== 'approve' && (
+              {mayApprove && filesReady && confirm !== 'approve' && (
                 <button onClick={() => setConfirm('approve')} disabled={busy} className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-md text-body-sm disabled:opacity-60">Approve the document</button>
               )}
               {confirm === 'approve' && filesReady && (
@@ -390,6 +420,8 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
           </div>
         </section>
       )}
+
+      {room && <RoomSections orderId={order.id} room={room} onChanged={refresh} />}
 
       {/* Rating */}
       {canRate(order) && (

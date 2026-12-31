@@ -7,6 +7,7 @@ import {
   StatusBadge, Modal, EmptyState, ErrorState, SkeletonRows,
   Pagination, Toast, formatDateTime,
 } from '@/components/admin/AdminUI'
+import { ChatReveal } from '@/components/admin/ChatReveal'
 
 const PAGE_SIZE = 20
 
@@ -186,6 +187,10 @@ export default function AdminDisputesPage() {
                 <p className="text-sm text-slate-200">{formatDateTime(active.created_at)}</p>
               </div>
             </div>
+
+            {active.service_order_id && active.status !== 'resolved' && (
+              <div className="mb-4"><ChatReveal key={active.service_order_id} orderId={active.service_order_id} /></div>
+            )}
 
             <label className="block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wide">
               Move to

@@ -2,8 +2,12 @@
 
 import { use, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { FilingDetails } from '@/components/order-room/FilingDetails'
+import { RoomSections } from '@/components/order-room/RoomSections'
+import { useRoom } from '@/components/order-room/useRoom'
 import {
-  apiAcceptOrder, apiDeliverOrder, apiGetConfig, apiGetDeliverables, apiGetOrder, apiStartOrder,
+  apiAcceptOrder, apiDeclineOrder, apiDeliverOrder, apiGetConfig, apiGetDeliverables, apiGetOrder, apiStartOrder,
   type Deliverable, type OrderDetail, type OrderTimelineEntry,
 } from '@/lib/orders'
 import {
@@ -27,7 +31,10 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
   const [maxMb, setMaxMb] = useState(DEFAULT_DELIVERABLE_MAX_MB)
   const [now, setNow] = useState(() => Date.now())
 
-  const [acting, setActing] = useState<null | 'accept' | 'start' | 'deliver'>(null)
+  const router = useRouter()
+  const [acting, setActing] = useState<null | 'accept' | 'decline' | 'start' | 'deliver'>(null)
+  // null = the decline form is closed.
+  const [declineReason, setDeclineReason] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [chosen, setChosen] = useState<File | null>(null)
@@ -70,6 +77,18 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
     return () => { cancelled = true }
   }, [id, fetchSnapshot])
 
+  const { room, refresh } = useRoom(id, state.status === 'ok')
+
+  // The room poll notices changes first (revision asked, cancelled, reviewed).
+  const shown = state.status === 'ok' ? state.data.order : null
+  const stale = room && shown && (room.orderStatus !== shown.status || room.underReview !== Boolean(shown.underReview))
+    ? `${room.orderStatus}|${room.underReview}` : null
+  useEffect(() => {
+    if (!stale) return
+    const t = setTimeout(() => { void load(true) }, 0)
+    return () => clearTimeout(t)
+  }, [stale, load])
+
   useEffect(() => {
     let cancelled = false
     apiGetConfig().then(c => { if (!cancelled && c.deliverable_max_mb > 0) setMaxMb(c.deliverable_max_mb) }).catch(() => {})
@@ -94,9 +113,26 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
       // Always re-read: the order may have moved on (the client cancelled, or a
       // second tap landed first), and the screen must show the truth.
       await load(true)
+      refresh()
       gate.current.leave()
       if (mounted.current) setActing(null)
     }
+  }
+
+  /** Declining gives the order up, so this page would refuse us: leave it. */
+  async function decline(reason: string) {
+    if (!gate.current.tryEnter()) return
+    setActing('decline')
+    setError(null)
+    try {
+      await apiDeclineOrder(id, reason)
+      router.push('/lawyer-dashboard/documents')
+    } catch (err) {
+      setError((err as Error)?.message || 'That did not work. Please try again.')
+      await load(true)
+    }
+    gate.current.leave()
+    if (mounted.current) setActing(null)
   }
 
   function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -137,6 +173,7 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
   const actions = lawyerActions(order.status)
   const cd = order.status === 'new' ? acceptCountdown(order.acceptDeadline, now) : null
   const busy = acting !== null
+  const mayDeliver = room ? room.actions.deliver === true : actions.includes('deliver')
 
   return (
     <Frame>
@@ -158,7 +195,7 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
       </div>
 
       {/* The client's revision request — their note is the only channel they have. */}
-      {revision && !revision.addressed && (order.status === 'in_progress' || order.status === 'awaiting_client') && (
+      {!room && revision && !revision.addressed && (order.status === 'in_progress' || order.status === 'awaiting_client') && (
         <div className="mb-5 p-5 rounded-2xl bg-orange-500/10 border border-orange-500/30" role="note">
           <p className="text-orange-200 font-semibold text-sm mb-1">The client asked for a revision (#{revision.number} of {order.maxRevisions})</p>
           {revision.note
@@ -173,7 +210,7 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
         {order.customerNotes
           ? <p className="text-slate-300 text-sm whitespace-pre-wrap">{order.customerNotes}</p>
           : <p className="text-slate-500 text-sm">The client did not add any notes.</p>}
-        <p className="text-slate-600 text-xs mt-3">There is no chat on document orders yet — these notes and any revision note are everything the client has told you.</p>
+        <p className="text-slate-600 text-xs mt-3">You can ask the client anything else in the chat below.</p>
       </div>
 
       {/* Accept */}
@@ -192,6 +229,19 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
               className="px-5 py-2.5 rounded-xl bg-[#C9A227] hover:bg-[#D4B840] text-[#0A0D14] text-sm font-bold disabled:opacity-50"
             >{acting === 'accept' ? 'Accepting…' : 'Accept order'}</button>
           )}
+          {declineReason === null ? (
+            <button onClick={() => setDeclineReason('')} disabled={busy} className="ml-3 px-4 py-2.5 rounded-xl border border-red-500/40 text-red-300 text-sm font-semibold disabled:opacity-50">Decline</button>
+          ) : (
+            <div className="mt-4">
+              <label htmlFor="decline" className="block text-slate-300 text-sm mb-1">Why can you not take it? The client is shown this.</label>
+              <textarea id="decline" value={declineReason} onChange={e => setDeclineReason(e.target.value)} maxLength={500} rows={3} disabled={busy}
+                className="w-full px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-white text-sm focus:outline-none focus:border-[#C9A227]/60" />
+              <div className="flex gap-2 mt-2">
+                <button onClick={() => void decline(declineReason)} disabled={busy || declineReason.trim().length < 3} className="px-4 py-2 rounded-xl bg-red-600 text-white text-sm font-bold disabled:opacity-50">{acting === 'decline' ? 'Declining…' : 'Decline this order'}</button>
+                <button onClick={() => setDeclineReason(null)} disabled={busy} className="px-4 py-2 rounded-xl border border-white/15 text-slate-200 text-sm">Keep it</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -209,7 +259,7 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
       )}
 
       {/* Deliver */}
-      {actions.includes('deliver') && (
+      {mayDeliver && (
         <div className="bg-[#0E1220] border border-white/8 rounded-2xl p-5 sm:p-6 mb-5">
           <h2 className="text-white font-semibold text-sm mb-1">Deliver the document</h2>
           <p className="text-slate-400 text-sm mb-3">Upload the finished document as a PDF, JPG or PNG, up to {maxMb} MB. The client is notified and can review, ask for a revision, or approve.</p>
@@ -260,6 +310,14 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      {/* The shared room is styled for both themes; this portal is always dark. */}
+      {room && (
+        <div className="dark">
+          <RoomSections orderId={order.id} room={room} onChanged={refresh} />
+          {room.actions.editFilingDetails && <FilingDetails orderId={order.id} />}
         </div>
       )}
 
