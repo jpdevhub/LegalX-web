@@ -15,10 +15,9 @@ import {
 import {
   classifyVerifyError, clearPendingPayment, clearRequestId, createSubmitGate, formatPaise, getRequestId,
   isAttemptUncertain, loadPendingPayment, markAttemptUncertain, orderCost, placeOrder, savePendingPayment, toLoadState,
-  VERIFY_RETRY_DELAYS_MS, getAttemptConsent, setAttemptConsent,
+  VERIFY_RETRY_DELAYS_MS,
   type LoadState, type PayMethod, type PendingRecord, type VerifyFailure,
 } from '@/lib/orderLogic'
-import { canLeaveCheckout } from '@/lib/orderRoomLogic'
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
@@ -56,8 +55,6 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
   const [payMethod, setPayMethod] = useState<PayMethod>('coins')
   const [notes, setNotes] = useState('')
-  // Required, and deliberately not pre-selected: null until the client picks.
-  const [consent, setConsent] = useState<boolean | null>(null)
 
   const [busy, setBusy] = useState(false)
   // From the server. Until it is known the total is not, so the form is not shown.
@@ -168,7 +165,6 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
       if (isAttemptUncertain(safeLocalStore(), doc.slug, lawyerId, 'coins', { userId: me.id })) {
         setPayMethod('coins')
         setUncertain(true)
-        setConsent(getAttemptConsent(safeLocalStore(), doc.slug, lawyerId, 'coins', { userId: me.id }))
         setError('Your last attempt to place this order did not get a clear answer, so it may already exist.')
       }
 
@@ -195,7 +191,6 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
   // ── Pay ─────────────────────────────────────────────────────────────────────
   async function handlePay() {
     if (shownPricePaise === null || userId === null || priceLocked) return
-    if (!canLeaveCheckout(consent) || consent === null) return
     if (!gate.current.tryEnter()) return // a second click in the same tick is refused here
     setBusy(true)
     setError(null)
@@ -211,10 +206,9 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
 
     try {
       const clientRequestId = getRequestId(store, newRequestId, doc.slug, lawyerId, payMethod, scope)
-      setAttemptConsent(store, doc.slug, lawyerId, payMethod, consent, scope)
       const result = await placeOrder(apiPostOrder, {
         serviceSlug: doc.slug, lawyerId, payMethod, customerNotes: notes,
-        expectedPricePaise: expected, platformFeePaise, clientRequestId, openOfferConsent: consent,
+        expectedPricePaise: expected, platformFeePaise, clientRequestId,
       })
 
       if (!result.ok) {
@@ -453,24 +447,12 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 )}
               </fieldset>
 
-              <fieldset aria-required="true">
-                <legend className="text-display-md text-ink dark:text-white mb-1">If this lawyer declines or does not reply in time</legend>
-                <p className="text-body-sm text-body-text dark:text-slate-400 mb-3">Choose one to continue.</p>
-                <div className="space-y-3">
-                  {([
-                    [true, 'Another verified lawyer', 'Offer my order to another verified lawyer. I never pay more: any price difference returns to me as LX coins. If nobody takes it, the document price is refunded.'],
-                    [false, 'Refund me', 'Cancel the order and refund the document price.'],
-                  ] as const).map(([value, title, detail]) => (
-                    <label key={title} className={`flex gap-3 p-4 rounded-xl border cursor-pointer ${consent === value ? 'border-primary bg-primary/5' : 'border-hairline dark:border-white/15'}`}>
-                      <input type="radio" name="open-offer" required checked={consent === value} onChange={() => setConsent(value)} disabled={busy || (uncertain && consent !== null)} className="mt-1" />
-                      <span className="flex-1">
-                        <span className="block font-semibold text-ink dark:text-white">{title}</span>
-                        <span className="block text-body-sm text-body-text dark:text-slate-400">{detail}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <section aria-labelledby="fallback-h">
+                <h2 id="fallback-h" className="text-display-md text-ink dark:text-white mb-1">If this lawyer cannot take it</h2>
+                <p className="text-body-sm text-body-text dark:text-slate-400">
+                  Your order opens to other verified lawyers who offer this service. One who charges the same or less can take it, and any difference returns to your LX wallet. One who charges more has to ask you first, and you pay the extra only if you agree. If nobody takes it, the order is cancelled and the document price is refunded.
+                </p>
+              </section>
 
               {notice && (
                 <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 text-body-sm text-ink dark:text-white">{notice}</div>
@@ -500,16 +482,13 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
               <div>
                 <button
                   onClick={() => void handlePay()}
-                  disabled={busy || priceLocked || !canLeaveCheckout(consent)}
+                  disabled={busy || priceLocked}
                   aria-busy={busy}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-primary hover:bg-primary-hover text-white font-semibold px-8 py-3.5 rounded-lg transition-colors text-body-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {busy && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
                   {payLabel}
                 </button>
-                {!canLeaveCheckout(consent) && (
-                  <p className="text-body-sm text-amber-700 dark:text-amber-400 mt-2">Choose what should happen if this lawyer cannot take your order.</p>
-                )}
                 <p className="text-[11px] text-muted mt-3 max-w-md">
                   You are charged exactly {totalLabel} — the total shown here. If the lawyer changes it before you pay, we will show you the new price first.
                 </p>
@@ -546,7 +525,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 <ul className="mt-4 space-y-2 text-[12px] text-body-text dark:text-slate-400">
                   <li>The lawyer has {windowHours ? `${windowHours} hours` : 'a set time'} to accept.</li>
                   <li>Until they accept, you can cancel and get the document price back: to your wallet, or to your bank if you paid by UPI, card or netbanking.</li>
-                  <li>Review the finished document, ask for revisions, then approve.</li>
+                  <li>Review the finished document, ask for revisions, then accept it.</li>
                 </ul>
               </div>
             </aside>

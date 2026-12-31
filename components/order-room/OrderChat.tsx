@@ -7,7 +7,7 @@ import {
 } from '@/lib/orderRoom'
 import { newRequestId } from '@/lib/orders'
 import { mergeMessages, pollDelayMs, reusableSendId, type RoomMessage, type SendAttempt } from '@/lib/orderRoomLogic'
-import { validateDeliverable } from '@/lib/orderLogic'
+import { validateChatFile } from '@/lib/orderLogic'
 import { formatWhen } from '@/components/sections/orders/OrderBits'
 import { body, errorText, field, message, primary, secondary, small } from './ui'
 
@@ -135,8 +135,8 @@ export function OrderChat({ orderId, room, onChanged }: { orderId: string; room:
     const chosen = e.target.files?.[0]
     e.target.value = ''
     if (!chosen) return
-    const bad = validateDeliverable(chosen)
-    if (bad) { setError(bad.replace('can be delivered', 'can be sent')); return }
+    const bad = validateChatFile(chosen)
+    if (bad) { setError(bad); return }
     setBusy('upload')
     setError(null)
     try {

@@ -12,6 +12,8 @@ const HELP: Record<string, string> = {
   max_revisions: 'Revisions a client may ask for',
   accept_window_hours: 'Hours a lawyer has to accept',
   open_offer_hours: 'Hours an order stays open to other lawyers',
+  auto_accept_days: 'Days of client silence before a delivered document counts as accepted',
+  refund_choice_hours: 'Hours a client has to choose wallet or bank when no lawyer takes the order',
   platform_fee_rate: 'Platform fee as a fraction, 0.2 = 20% (new orders only)',
   chat_max_per_minute: 'Messages (and uploads) per person per minute',
   document_min_price_paise: 'Smallest document price, in paise',

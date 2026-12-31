@@ -79,6 +79,14 @@ export interface OrderSummary {
   openOfferConsent?: boolean
   /** Set while no lawyer has the order and other verified lawyers may take it. */
   openOffer?: { expiresAt: string } | null
+  /** Set while a cancelled card payment waits for the client to say where it goes. */
+  refundChoice?: { until: string; amountPaise: number } | null
+  /** When the client's silence becomes acceptance. */
+  autoAcceptAt?: string | null
+  /** Where the work stands, in the lawyer's words (see workLabel). */
+  workStatus?: string | null
+  /** A revision is waiting for the lawyer. */
+  revisionPending?: boolean
   createdAt: string
   /** Absent from a backend that charges no platform fee. */
   receipt_summary?: { base_charge_paise: number; platform_fee_paise: number; total_charged_paise: number }
@@ -100,6 +108,12 @@ export interface OrderDetail extends OrderSummary {
   /** Client only: what they paid, and any difference returned as LX coins after a change of lawyer. */
   paidPaise?: number | null
   offerCreditPaise?: number
+  /** Client only: what they paid on top, for a lawyer who charges more. */
+  offerExtraPaise?: number
+  /** Client only: lawyers asking for the difference, while one can still be paid. */
+  offerRequests?: OfferRequest[]
+  /** Lawyer only. */
+  earning?: OrderEarning | null
   refund: {
     method: string | null
     amountPaise: number | null
@@ -108,15 +122,36 @@ export interface OrderDetail extends OrderSummary {
   }
 }
 
+/** A lawyer who charges more than was paid, asking for the difference. */
+export interface OfferRequest {
+  id: string
+  state: 'open' | 'paid' | 'taken' | 'over'
+  extraPaise: number
+  createdAt: string
+  /** Why it can no longer be paid; shown as it is. */
+  message: string | null
+  /** A late payment that went back to the client's wallet. */
+  returnedPaise: number | null
+  lawyer: ServiceLawyer
+}
+
+export interface OrderEarning {
+  lines: { kind: 'document' | 'addon' | 'revision' | 'refund'; title: string; grossPaise: number; netPaise: number }[]
+  grossPaise: number
+  netPaise: number
+  state: 'after_acceptance' | 'on_hold' | 'payable' | 'paid'
+}
+
 export interface OrderTimelineEntry { status: string; note: string | null; createdAt: string }
 
 export interface Deliverable {
   id: string
+  version: number
   fileName: string
   mimeType: string
   sizeBytes: number
-  /** A signed link, valid for about an hour. Fetch fresh rather than storing it. */
-  url: string
+  /** A signed link, valid for ten minutes. Fetch it at the moment of opening. */
+  url: string | null
   createdAt: string
 }
 
@@ -164,7 +199,8 @@ export async function apiPostOrder(body: PlaceOrderInput): Promise<CreateRespons
       ...(body.customerNotes?.trim() ? { customerNotes: body.customerNotes.trim() } : {}),
       expectedPricePaise: body.expectedPricePaise,
       clientRequestId: body.clientRequestId,
-      open_offer_consent: body.openOfferConsent,
+      // Every order may pass to another lawyer; checkout says so before payment.
+      open_offer_consent: true,
     }),
   })
 }
@@ -193,11 +229,22 @@ export async function apiCancelOrder(id: string, refundMethod: RefundMethod): Pr
   })
 }
 
+/** Nobody took the order: where the card payment goes. Only the first answer counts. */
+export async function apiChooseRefund(id: string, refundMethod: RefundMethod): Promise<{ order: OrderSummary; refund: CancelRefund }> {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/refund-choice`, {
+    method: 'POST', body: JSON.stringify({ refundMethod }),
+  })
+}
+
+/** One lawyer's request for the difference, open or not. */
+export async function apiGetOfferRequest(id: string, requestId: string): Promise<{ order: OrderSummary; serviceTitle: string; request: OfferRequest }> {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/offer-requests/${encodeURIComponent(requestId)}`)
+}
+
 /** `awaitingLawyerChoice`: past the free revisions, so the lawyer decides what happens. */
 export async function apiRequestRevision(id: string, note: string): Promise<{ order: OrderSummary; awaitingLawyerChoice?: boolean }> {
-  const trimmed = note.trim()
   return orderFetch(`/api/orders/${encodeURIComponent(id)}/request-revision`, {
-    method: 'POST', body: JSON.stringify(trimmed ? { note: trimmed } : {}),
+    method: 'POST', body: JSON.stringify({ note: note.trim() }),
   })
 }
 
@@ -251,8 +298,25 @@ export interface OpenOffer {
   expiresAt: string
 }
 
-export async function apiGetOpenOffers(): Promise<OpenOffer[]> {
-  return (await orderFetch<{ offers: OpenOffer[] }>('/api/orders/open-offers')).offers
+/** An order this lawyer's listed price is above: the client can be asked for the difference. */
+export interface AboveBudgetOffer extends OpenOffer {
+  yourPricePaise: number
+  extraPaise: number
+  /** This lawyer's request, while it is waiting for the client. */
+  requestId: string | null
+}
+
+export async function apiGetOpenOffers(): Promise<{ offers: OpenOffer[]; aboveBudget: AboveBudgetOffer[] }> {
+  const r = await orderFetch<{ offers: OpenOffer[]; aboveBudget?: AboveBudgetOffer[] }>('/api/orders/open-offers')
+  return { offers: r.offers, aboveBudget: r.aboveBudget ?? [] }
+}
+
+export async function apiAskForDifference(id: string): Promise<void> {
+  await orderFetch(`/api/orders/${encodeURIComponent(id)}/offer-request`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export async function apiWithdrawAsk(id: string): Promise<void> {
+  await orderFetch(`/api/orders/${encodeURIComponent(id)}/offer-request/withdraw`, { method: 'POST', body: JSON.stringify({}) })
 }
 
 export async function apiAcceptOffer(id: string): Promise<{ order: OrderSummary }> {
@@ -298,9 +362,14 @@ export async function postFile<T>(path: string, file: File): Promise<T> {
   return res.json()
 }
 
-/** Uploads the finished document and marks the order delivered. A second delivery is refused with a 409. */
-export async function apiDeliverOrder(id: string, file: File): Promise<{ order: OrderSummary }> {
-  return postFile(`/api/orders/${encodeURIComponent(id)}/deliver`, file)
+/** Uploads one PDF. The client sees nothing until apiDeliverFiles. */
+export async function apiUploadDeliverable(id: string, file: File): Promise<string> {
+  return (await postFile<{ fileId: string }>(`/api/orders/${encodeURIComponent(id)}/deliverables/files`, file)).fileId
+}
+
+/** Delivers the uploaded files together, as the order's next version. Safe to repeat. */
+export async function apiDeliverFiles(id: string, fileIds: string[]): Promise<{ order: OrderSummary; version: number }> {
+  return orderFetch(`/api/orders/${encodeURIComponent(id)}/deliverables`, { method: 'POST', body: JSON.stringify({ fileIds }) })
 }
 
 // ── Browser helpers ───────────────────────────────────────────────────────────

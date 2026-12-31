@@ -3,24 +3,28 @@
 import { use, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { DeliverForm } from '@/components/lawyer-portal/DeliverForm'
+import { DeliveredFiles } from '@/components/order-room/DeliveredFiles'
 import { FilingDetails } from '@/components/order-room/FilingDetails'
 import { RoomSections } from '@/components/order-room/RoomSections'
 import { useRoom } from '@/components/order-room/useRoom'
 import {
-  apiAcceptOrder, apiDeclineOrder, apiDeliverOrder, apiGetConfig, apiGetDeliverables, apiGetOrder, apiStartOrder,
+  apiAcceptOrder, apiDeclineOrder, apiGetConfig, apiGetDeliverables, apiGetOrder, apiStartOrder,
   type Deliverable, type OrderDetail, type OrderTimelineEntry,
 } from '@/lib/orders'
 import {
   acceptCountdown, buildTimeline, createSubmitGate, DEFAULT_DELIVERABLE_MAX_MB, formatPaise, isUuid,
-  lawyerActions, latestRevisionRequest, toLoadState, validateDeliverable, type LoadState,
+  lawyerActions, latestRevisionRequest, toLoadState, workLabel, type LoadState,
 } from '@/lib/orderLogic'
 import { StatusBadge, formatWhen, serviceTitle } from '@/components/sections/orders/OrderBits'
 
 interface Loaded { order: OrderDetail; timeline: OrderTimelineEntry[] }
 
-function fileSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+const EARNING_STATE: Record<NonNullable<OrderDetail['earning']>['state'], string> = {
+  after_acceptance: 'Added to your payout once the client accepts the document.',
+  on_hold: 'On hold while our team reviews this order.',
+  payable: 'In your next payout.',
+  paid: 'Already in a payout.',
 }
 
 export default function LawyerOrderPage({ params }: { params: Promise<{ id: string }> }) {
@@ -32,14 +36,11 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
   const [now, setNow] = useState(() => Date.now())
 
   const router = useRouter()
-  const [acting, setActing] = useState<null | 'accept' | 'decline' | 'start' | 'deliver'>(null)
+  const [acting, setActing] = useState<null | 'accept' | 'decline' | 'start'>(null)
   // null = the decline form is closed.
   const [declineReason, setDeclineReason] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [chosen, setChosen] = useState<File | null>(null)
-  const [fileError, setFileError] = useState<string | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
 
   const gate = useRef(createSubmitGate())
   const mounted = useRef(true)
@@ -135,17 +136,6 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
     if (mounted.current) setActing(null)
   }
 
-  function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0] ?? null
-    setNotice(null)
-    if (!f) { setChosen(null); setFileError(null); return }
-    // Checked here first so a 40 MB file is refused instantly, not after a long upload.
-    const bad = validateDeliverable({ name: f.name, size: f.size, type: f.type }, maxMb)
-    setFileError(bad)
-    setChosen(bad ? null : f)
-    if (bad && fileInput.current) fileInput.current.value = ''
-  }
-
   if (!isUuid(id)) {
     return <Frame><p className="text-slate-400 text-sm">That order link is not valid.</p></Frame>
   }
@@ -186,12 +176,24 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
             <h1 className="text-white text-xl font-bold">{serviceTitle(order.serviceSlug)}</h1>
             <p className="text-slate-500 text-xs mt-1">Order {order.orderNumber} · placed {formatWhen(order.createdAt)}</p>
           </div>
-          <StatusBadge dark status={order.status} />
+          <StatusBadge dark status={order.status} label={workLabel(order.workStatus) ?? undefined} />
         </div>
         <dl className="grid grid-cols-2 gap-4 mt-4 text-sm">
           <div><dt className="text-xs text-slate-500 uppercase tracking-wide">Client</dt><dd className="text-white">{order.counterpartyName ?? '—'}</dd></div>
           <div><dt className="text-xs text-slate-500 uppercase tracking-wide">Order price</dt><dd className="text-[#C9A227] font-semibold">{order.pricePaise != null ? formatPaise(order.pricePaise) : '—'}</dd></div>
         </dl>
+        {order.earning && (
+          <div className="mt-4 pt-4 border-t border-white/8 text-sm">
+            <p className="text-xs text-slate-500 uppercase tracking-wide mb-2">You earn, before TDS</p>
+            <ul className="space-y-1">
+              {order.earning.lines.map((l, i) => (
+                <li key={i} className="flex justify-between gap-3 text-slate-300"><span>{l.title}</span><span>{l.netPaise < 0 ? '−' : ''}{formatPaise(Math.abs(l.netPaise))}</span></li>
+              ))}
+              <li className="flex justify-between gap-3 text-white font-semibold"><span>Total</span><span>{formatPaise(order.earning.netPaise)}</span></li>
+            </ul>
+            <p className="text-slate-500 text-xs mt-2">{EARNING_STATE[order.earning.state]}</p>
+          </div>
+        )}
       </div>
 
       {/* The client's revision request — their note is the only channel they have. */}
@@ -219,8 +221,8 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
           <h2 className="text-white font-semibold text-sm mb-1">Accept this order?</h2>
           <p className="text-slate-400 text-sm mb-4">
             {cd?.label
-              ? (cd.expired ? 'The time to accept has ended. The client can now cancel for a refund.' : `Accept within ${cd.label.replace(' left', '')}. If you do not, the client can cancel for a refund.`)
-              : 'If you do not accept in time, the client can cancel for a refund.'}
+              ? (cd.expired ? 'The time to accept has ended. The order is passing to other lawyers.' : `Accept within ${cd.label.replace(' left', '')}. If you do not, it opens to other verified lawyers.`)
+              : 'If you do not accept in time, it opens to other verified lawyers.'}
           </p>
           {actions.includes('accept') && (
             <button
@@ -258,60 +260,15 @@ export default function LawyerOrderPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
-      {/* Deliver */}
       {mayDeliver && (
-        <div className="bg-[#0E1220] border border-white/8 rounded-2xl p-5 sm:p-6 mb-5">
-          <h2 className="text-white font-semibold text-sm mb-1">Deliver the document</h2>
-          <p className="text-slate-400 text-sm mb-3">Upload the finished document as a PDF, JPG or PNG, up to {maxMb} MB. The client is notified and can review, ask for a revision, or approve.</p>
-          <input
-            ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-            onChange={onPickFile} disabled={busy} aria-label="Choose the document to deliver"
-            className="block w-full text-sm text-slate-300 file:mr-3 file:px-4 file:py-2 file:rounded-lg file:border file:border-white/15 file:bg-white/5 file:text-slate-200 file:text-xs file:font-semibold"
-          />
-          {fileError && <p role="alert" className="text-red-400 text-xs mt-2">{fileError}</p>}
-          {chosen && !fileError && <p className="text-slate-400 text-xs mt-2">Ready to upload: {chosen.name} ({fileSize(chosen.size)})</p>}
-          <button
-            onClick={() => {
-              if (!chosen) return
-              const f = chosen
-              void run('deliver', async () => {
-                await apiDeliverOrder(order.id, f)
-                setChosen(null)
-                if (fileInput.current) fileInput.current.value = ''
-                setNotice('Delivered. The client has been notified.')
-              })
-            }}
-            disabled={busy || !chosen}
-            className="mt-4 px-5 py-2.5 rounded-xl bg-[#C9A227] hover:bg-[#D4B840] text-[#0A0D14] text-sm font-bold disabled:opacity-50 inline-flex items-center gap-2"
-          >
-            {acting === 'deliver' && <span className="w-4 h-4 border-2 border-[#0A0D14]/30 border-t-[#0A0D14] rounded-full animate-spin" />}
-            {acting === 'deliver' ? 'Uploading… please keep this page open' : 'Upload and deliver'}
-          </button>
-        </div>
+        <DeliverForm orderId={order.id} maxMb={maxMb} onDelivered={version => { setNotice(`Version ${version} delivered. The client has been told.`); void load(true); refresh() }} />
       )}
 
       {order.status === 'delivered' && (
-        <div className="mb-5 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-sm text-emerald-200">Delivered. Waiting for the client to review it. If they ask for a revision you will see their note here.</div>
+        <div className="mb-5 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-sm text-emerald-200">Delivered. Waiting for the client to review it.{order.autoAcceptAt ? ` If they do not answer by ${formatWhen(order.autoAcceptAt)}, it counts as accepted.` : ''} If they ask for a revision you will see their note here.</div>
       )}
 
-      {files && (
-        <div className="bg-[#0E1220] border border-white/8 rounded-2xl p-5 sm:p-6 mb-5">
-          <h2 className="text-white font-semibold text-sm mb-3">Delivered files</h2>
-          {files.status === 'loading' && <p className="text-slate-500 text-sm">Loading…</p>}
-          {files.status === 'error' && <p className="text-red-300 text-sm">We could not load the files ({files.message}). <button onClick={() => void load(true)} className="underline">Try again</button></p>}
-          {files.status === 'ok' && files.data.length === 0 && <p className="text-slate-500 text-sm">Nothing delivered yet.</p>}
-          {files.status === 'ok' && files.data.length > 0 && (
-            <ul className="space-y-2">
-              {files.data.map(f => (
-                <li key={f.id} className="flex items-center justify-between gap-3 bg-white/5 rounded-lg px-4 py-2.5">
-                  <span className="min-w-0 text-sm"><span className="text-white block truncate">{f.fileName}</span><span className="text-slate-500 text-xs">{fileSize(f.sizeBytes)} · {formatWhen(f.createdAt)}</span></span>
-                  <a href={f.url} target="_blank" rel="noopener noreferrer" className="text-[#C9A227] text-sm font-semibold underline shrink-0">Open</a>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {files && <div className="dark"><DeliveredFiles orderId={order.id} files={files} title="Delivered files" onRetry={() => void load(true)} /></div>}
 
       {/* The shared room is styled for both themes; this portal is always dark. */}
       {room && (

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { OpenOffers } from '@/components/lawyer-portal/OpenOffers'
 import { apiListOrders, type OrderSummary } from '@/lib/orders'
-import { acceptCountdown, formatPaise, queueTabFor, toLoadState, type LoadState, type QueueTab } from '@/lib/orderLogic'
+import { acceptCountdown, formatPaise, queueTabFor, toLoadState, workLabel, type LoadState, type QueueTab } from '@/lib/orderLogic'
 import { StatusBadge, formatDay, serviceTitle } from '@/components/sections/orders/OrderBits'
 
 /**
@@ -31,7 +31,10 @@ export default function DocumentOrdersPage() {
 
 function Queue() {
   const router = useRouter()
-  const offers = useSearchParams().get('tab') === 'offers'
+  const section = useSearchParams().get('tab')
+  const offers = section === 'offers'
+  // The home alert's list: only orders with a revision waiting for the lawyer.
+  const revisions = section === 'revisions'
   const [state, setState] = useState<LoadState<OrderSummary[]>>({ status: 'loading' })
   const [tab, setTab] = useState<QueueTab>('new')
   const [now, setNow] = useState(() => Date.now())
@@ -68,7 +71,7 @@ function Queue() {
     return c
   }, [state])
 
-  const shown = state.status === 'ok' ? state.data.filter(o => queueTabFor(o.status) === tab) : []
+  const shown = state.status === 'ok' ? state.data.filter(o => (revisions ? o.revisionPending : queueTabFor(o.status) === tab)) : []
 
   return (
     <div className="p-6 lg:p-8 max-w-4xl">
@@ -83,8 +86,8 @@ function Queue() {
       <div className="flex gap-1 p-1 bg-white/5 rounded-xl border border-white/8 mb-6 w-full sm:w-fit overflow-x-auto" role="tablist">
         {TABS.map(t => (
           <button
-            key={t.key} role="tab" aria-selected={!offers && tab === t.key} onClick={() => { setTab(t.key); if (offers) router.replace('/lawyer-dashboard/documents') }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${!offers && tab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
+            key={t.key} role="tab" aria-selected={!section && tab === t.key} onClick={() => { setTab(t.key); if (section) router.replace('/lawyer-dashboard/documents') }}
+            className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${!section && tab === t.key ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
           >
             {t.label}{state.status === 'ok' && counts[t.key] > 0 ? ` (${counts[t.key]})` : ''}
           </button>
@@ -92,9 +95,10 @@ function Queue() {
         <button
           role="tab" aria-selected={offers} onClick={() => router.replace('/lawyer-dashboard/documents?tab=offers')}
           className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap flex-none transition-all ${offers ? 'bg-[#C9A227] text-[#0A0D14] font-bold' : 'text-slate-400 hover:text-white'}`}
-        >Open offers</button>
+        >Available work</button>
       </div>
 
+      {revisions && <p className="text-slate-300 text-sm mb-4">Orders with a revision waiting for you.</p>}
       {offers ? <OpenOffers /> : <>
       {state.status === 'loading' && (
         <div className="space-y-3" aria-busy="true">{[1, 2, 3].map(i => <div key={i} className="h-20 bg-[#0E1220] border border-white/8 rounded-xl animate-pulse" />)}</div>
@@ -111,7 +115,7 @@ function Queue() {
 
       {state.status === 'ok' && shown.length === 0 && (
         <div className="text-center py-16 bg-[#0E1220] border border-white/8 rounded-2xl">
-          <p className="text-slate-500 text-sm">{TABS.find(t => t.key === tab)?.empty}</p>
+          <p className="text-slate-500 text-sm">{revisions ? 'No revisions are waiting for you.' : TABS.find(t => t.key === tab)?.empty}</p>
           {state.data.length === 0 && (
             <p className="text-slate-600 text-xs mt-2 max-w-sm mx-auto">
               Clients can only order from you once you switch a service on under <Link href="/lawyer-dashboard/document-services" className="text-[#C9A227] underline">Document services</Link>.
@@ -134,12 +138,13 @@ function Queue() {
                     </div>
                     <div className="text-right shrink-0">
                       <p className="text-[#C9A227] font-semibold text-sm">{o.pricePaise != null ? formatPaise(o.pricePaise) : '—'}</p>
-                      <StatusBadge dark status={o.status} label={o.status === 'new' ? 'Needs your response' : undefined} />
+                      <StatusBadge dark status={o.status} label={o.status === 'new' ? 'Needs your response' : workLabel(o.workStatus) ?? undefined} />
                     </div>
                   </div>
+                  {o.revisionPending && <p className="text-xs mt-2 text-orange-300">The client asked for a change. Open it to see their note.</p>}
                   {cd && cd.label && (
                     <p className={`text-xs mt-2 ${cd.expired ? 'text-red-300' : 'text-amber-300'}`}>
-                      {cd.expired ? 'Time to accept has ended — the client can cancel.' : `Accept within: ${cd.label}`}
+                      {cd.expired ? 'Time to accept has ended.' : `Accept within: ${cd.label}`}
                     </p>
                   )}
                 </Link>

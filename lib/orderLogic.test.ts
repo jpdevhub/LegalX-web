@@ -7,7 +7,7 @@ import {
   clearRequestId, createSubmitGate, formatPaise, getRequestId, isAttemptUncertain, lawyerActions,
   loadPendingPayment, markAttemptUncertain, requestKeyName, parseRupeesToPaise, orderCost, placeOrder, queueTabFor,
   refundChoices, refundState, savePendingPayment, sortLawyers, takeHomePreviewPaise, toLoadState,
-  validateDeliverable, validateOfferingPrice, validateRating, getAttemptConsent, setAttemptConsent,
+  validateChatFile, validateDeliverables, validateOfferingPrice, validateRating, validateRevisionNote, groupVersions, workLabel,
   type CreateResponse, type KeyValueStore, type PendingRecord, type PlaceOrderInput,
 } from './orderLogic.ts'
 
@@ -40,7 +40,6 @@ const baseInput = (over: Partial<PlaceOrderInput> = {}): PlaceOrderInput => ({
   payMethod: 'coins',
   expectedPricePaise: 49_900,
   clientRequestId: uuid(),
-  openOfferConsent: false,
   ...over,
 })
 
@@ -572,29 +571,74 @@ describe('lawyer queue', () => {
   })
 })
 
-describe('deliverable validation', () => {
-  const MB = 1024 * 1024
-  test('accepts PDF, JPG, PNG up to the limit', () => {
-    assert.equal(validateDeliverable({ name: 'a.pdf', size: 5 * MB, type: 'application/pdf' }), null)
-    assert.equal(validateDeliverable({ name: 'a.JPG', size: 1 * MB, type: 'image/jpeg' }), null)
-    assert.equal(validateDeliverable({ name: 'a.png', size: 15 * MB, type: 'image/png' }), null)
-  })
-  test('rejects over 15 MB (exactly the limit passes, one byte over fails)', () => {
-    assert.notEqual(validateDeliverable({ name: 'a.pdf', size: 15 * MB + 1, type: 'application/pdf' }), null)
+const MB = 1024 * 1024
+const pdf = (size = MB, name = 'a.pdf', type = 'application/pdf') => ({ name, size, type })
+
+describe('files sent in the chat', () => {
+  test('accepts PDF, JPG, PNG up to 15 MB', () => {
+    assert.equal(validateChatFile(pdf(5 * MB)), null)
+    assert.equal(validateChatFile(pdf(MB, 'a.JPG', 'image/jpeg')), null)
+    assert.equal(validateChatFile(pdf(15 * MB, 'a.png', 'image/png')), null)
+    assert.notEqual(validateChatFile(pdf(15 * MB + 1)), null)
   })
   test('rejects other types, even with a friendly extension', () => {
-    assert.notEqual(validateDeliverable({ name: 'a.docx', size: MB, type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), null)
-    assert.notEqual(validateDeliverable({ name: 'a.pdf', size: MB, type: 'text/html' }), null)
-    assert.notEqual(validateDeliverable({ name: 'a.exe', size: MB, type: '' }), null)
+    assert.notEqual(validateChatFile(pdf(MB, 'a.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')), null)
+    assert.notEqual(validateChatFile(pdf(MB, 'a.pdf', 'text/html')), null)
+    assert.notEqual(validateChatFile(pdf(MB, 'a.exe', '')), null)
   })
-  test('an empty type falls back to the extension', () => {
-    assert.equal(validateDeliverable({ name: 'scan.pdf', size: MB, type: '' }), null)
+  test('an empty type falls back to the extension, and an empty file is refused', () => {
+    assert.equal(validateChatFile(pdf(MB, 'scan.pdf', '')), null)
+    assert.notEqual(validateChatFile(pdf(0)), null)
   })
-  test('rejects an empty file', () => {
-    assert.notEqual(validateDeliverable({ name: 'a.pdf', size: 0, type: 'application/pdf' }), null)
+})
+
+describe('files of a delivery', () => {
+  test('one to ten', () => {
+    assert.notEqual(validateDeliverables([]), null)
+    assert.equal(validateDeliverables(Array(10).fill(pdf())), null)
+    assert.match(validateDeliverables(Array(11).fill(pdf()))!, /up to 10/)
   })
-  test('honours a configured limit', () => {
-    assert.notEqual(validateDeliverable({ name: 'a.pdf', size: 6 * MB, type: 'application/pdf' }, 5), null)
+  test('PDF only, by type and, without one, by extension', () => {
+    assert.equal(validateDeliverables([pdf(MB, 'scan.pdf', '')]), null)
+    for (const f of [pdf(MB, 'a.jpg', 'image/jpeg'), pdf(MB, 'a.pdf', 'image/png'), pdf(MB, 'a.png', '')]) {
+      assert.match(validateDeliverables([f])!, /Only PDF/)
+    }
+  })
+  test('20 MB each: exactly the limit passes, one byte over fails', () => {
+    assert.equal(validateDeliverables([pdf(20 * MB)]), null)
+    assert.match(validateDeliverables([pdf(20 * MB + 1)])!, /over 20 MB/)
+    assert.notEqual(validateDeliverables([pdf(0)]), null)
+    assert.match(validateDeliverables([pdf(6 * MB)], 5)!, /over 5 MB/)
+  })
+  test('one bad file among several is named', () => {
+    assert.match(validateDeliverables([pdf(), pdf(MB, 'photo.jpg', 'image/jpeg')])!, /^photo\.jpg: /)
+  })
+})
+
+describe('versions', () => {
+  test('newest first, whatever order they arrive in', () => {
+    const f = (id: string, version: number) => ({ id, version })
+    const out = groupVersions([f('a', 1), f('c', 3), f('b', 2), f('d', 3)])
+    assert.deepEqual(out.map(v => [v.version, v.files.map(x => x.id)]), [[3, ['c', 'd']], [2, ['b']], [1, ['a']]])
+    assert.deepEqual(groupVersions([]), [])
+  })
+})
+
+describe('asking for a revision', () => {
+  test('the note is required', () => {
+    for (const bad of ['', '    ', 'fix', ' fix ']) assert.notEqual(validateRevisionNote(bad), null)
+    assert.equal(validateRevisionNote('fixes'), null)
+    assert.equal(validateRevisionNote('x'.repeat(2000)), null)
+    assert.notEqual(validateRevisionNote('x'.repeat(2001)), null)
+  })
+})
+
+describe('workLabel', () => {
+  test('names every status the brief lists, and leaves the rest to the caller', () => {
+    assert.deepEqual(['draft', 'revision_1', 'revision_2', 'revision_3_paid', 'delivered', 'approved', 'disputed'].map(workLabel),
+      ['Draft', 'Revision 1', 'Revision 2', 'Revision 3 (paid)', 'Delivered', 'Approved', 'Disputed'])
+    assert.equal(workLabel('something_new'), null)
+    assert.equal(workLabel(null), null)
   })
 })
 
@@ -625,19 +669,5 @@ describe('the revision note reaches the lawyer', () => {
   })
   test('no revision requested → null', () => {
     assert.equal(latestRevisionRequest([t('new', null, '2026-12-10T10:00:00Z')]), null)
-  })
-})
-
-describe('the open-offer choice', () => {
-  test('is remembered with the attempt and gone with it', () => {
-    const store = null
-    const opts = { userId: 'consent-user' }
-    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
-    getRequestId(store, () => '11111111-1111-4111-8111-111111111111', 's', 'l', 'coins', opts)
-    setAttemptConsent(store, 's', 'l', 'coins', false, opts)
-    markAttemptUncertain(store, 's', 'l', 'coins', opts)
-    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), false)
-    clearRequestId(store, 's', 'l', 'coins', opts)
-    assert.equal(getAttemptConsent(store, 's', 'l', 'coins', opts), null)
   })
 })

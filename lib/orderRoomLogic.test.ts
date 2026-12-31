@@ -3,7 +3,7 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   mergeMessages, shouldRing, renewDelayMs, secondsUntil, pollDelayMs, notificationHref,
-  orderAlerts, filingToRows, rowsToFiling, extendTarget, reusableSendId, addonView, canLeaveCheckout,
+  orderAlerts, filingToRows, rowsToFiling, extendTarget, reusableSendId, addonView, revisionAlert,
   settingChanges, canDecline, checkQuote, furtherText, revisionsLeftText, slotText,
   type RoomMessage,
 } from './orderRoomLogic.ts'
@@ -87,6 +87,13 @@ describe('orderAlerts', () => {
     )
     assert.deepEqual(out.map(a => a.href), ['/orders/a', '/orders/b', '/orders/c', '/orders/a#chat', '/orders/d#addons'])
   })
+  test('a refund waiting for a choice comes first, and an extra payment opens its own page', () => {
+    const out = orderAlerts(
+      [order('a', 'cancelled', { refundChoice: { until: 'x' } }), order('b', 'cancelled')],
+      [{ id: 'n', title: 'T', is_read: false, link: '/orders/c/offers/r1', data: { orderId: 'c', screen: 'offer_request' } }],
+    )
+    assert.deepEqual(out.map(x => x.href), ['/orders/a', '/orders/c/offers/r1'])
+  })
   test('nothing to do is an empty list', () => {
     assert.deepEqual(orderAlerts([order('d', 'completed')], []), [])
   })
@@ -140,11 +147,14 @@ describe('addonView', () => {
   })
 })
 
-describe('checkout choice', () => {
-  test('nothing may be paid until the client has chosen', () => {
-    assert.equal(canLeaveCheckout(null), false)
-    assert.equal(canLeaveCheckout(true), true)
-    assert.equal(canLeaveCheckout(false), true)
+describe("the lawyer's revision alert", () => {
+  const o = (id: string, revisionPending?: boolean) => ({ id, revisionPending })
+  test('one opens that order; several open the list', () => {
+    assert.deepEqual(revisionAlert([o('a', false), o('b', true)]), { count: 1, href: '/lawyer-dashboard/documents/b#revision' })
+    assert.deepEqual(revisionAlert([o('a', true), o('b', true)]), { count: 2, href: '/lawyer-dashboard/documents?tab=revisions' })
+  })
+  test('nothing waiting, or a server that does not say, is no card', () => {
+    assert.equal(revisionAlert([o('a', false), o('b')]), null)
   })
 })
 

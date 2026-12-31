@@ -53,7 +53,8 @@ const cspHeader = [
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: https: blob:",
   `connect-src 'self' ${backendHost} ${RAZORPAY} https://*.supabase.co https://*.resend.com wss://*.supabase.co https://*.agora.io wss://*.agora.io`,
-  `frame-src 'self' ${RAZORPAY} https://js.stripe.com`,
+  // blob: is the preview of a delivered PDF (components/order-room/DeliveredFiles.tsx).
+  `frame-src 'self' blob: ${RAZORPAY} https://js.stripe.com`,
   "media-src 'self' blob:",
   "manifest-src 'self'",
   "frame-ancestors 'none'",
@@ -84,11 +85,10 @@ const nextConfig: NextConfig = {
   turbopack: {},
   experimental: {
     // proxy.ts runs on every /api request, so Next buffers each request body and
-    // cuts it off at 10 MB by default — which broke document deliveries: a
-    // 15 MB PDF (the allowed maximum) failed with "Request body exceeded 10MB".
-    // 16 MB leaves room for the multipart envelope around a 15 MB file. The
-    // backend still enforces the real limit (deliverable_max_mb).
-    proxyClientMaxBodySize: '16mb',
+    // cuts it off at 10 MB by default. 21 MB leaves room for the multipart envelope
+    // around a 20 MB PDF, the largest that can be delivered. The backend still
+    // enforces the real limit (deliverable_max_mb).
+    proxyClientMaxBodySize: '21mb',
   },
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }]

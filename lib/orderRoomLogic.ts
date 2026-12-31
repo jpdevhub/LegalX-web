@@ -104,7 +104,7 @@ export function notificationHref(n: { link?: string | null; data?: Record<string
 
 // ── The client's dashboard alert ──────────────────────────────────────────────
 
-export interface AlertOrder { id: string; status: string; serviceSlug: string; lawyerId: string | null }
+export interface AlertOrder { id: string; status: string; serviceSlug: string; lawyerId: string | null; refundChoice?: object | null }
 export interface AlertNotice {
   id: string
   title: string
@@ -125,6 +125,7 @@ export function orderAlerts(orders: readonly AlertOrder[], notices: readonly Ale
     if (o.status === 'delivered') add({ ...base, text: 'Your document is ready to review' })
     else if (o.status === 'awaiting_client') add({ ...base, text: 'Your lawyer needs information from you' })
     else if (o.status === 'new' && !o.lawyerId) add({ ...base, text: 'Waiting for another verified lawyer to take it — you can still cancel' })
+    else if (o.refundChoice) add({ ...base, text: 'No lawyer took it. Choose where your refund goes' })
   }
   for (const n of notices) {
     if (n.is_read || typeof n.data?.orderId !== 'string') continue
@@ -134,6 +135,16 @@ export function orderAlerts(orders: readonly AlertOrder[], notices: readonly Ale
     add({ key: n.id, href, text: n.title, serviceSlug: orders.find(o => o.id === n.data!.orderId)?.serviceSlug ?? null })
   }
   return out
+}
+
+/** The lawyer's home card: how many revisions are waiting, and where a tap goes. */
+export function revisionAlert(orders: readonly { id: string; revisionPending?: boolean }[]): { count: number; href: string } | null {
+  const waiting = orders.filter(o => o.revisionPending)
+  if (waiting.length === 0) return null
+  return {
+    count: waiting.length,
+    href: waiting.length === 1 ? `/lawyer-dashboard/documents/${waiting[0].id}#revision` : '/lawyer-dashboard/documents?tab=revisions',
+  }
 }
 
 // ── Add-ons ───────────────────────────────────────────────────────────────────
@@ -209,13 +220,6 @@ export function revisionsLeftText(left: number, max: number): string {
   return left > 0
     ? `${left} of ${max} free revisions left.`
     : `You have used your ${max} free revisions. For another, your lawyer can do it free or send you a price, up to your order price.`
-}
-
-// ── Checkout ──────────────────────────────────────────────────────────────────
-
-/** `null` = not chosen. The choice is required and nothing is pre-selected. */
-export function canLeaveCheckout(openOfferConsent: boolean | null): boolean {
-  return openOfferConsent !== null
 }
 
 // ── Filing details ────────────────────────────────────────────────────────────

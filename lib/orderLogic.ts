@@ -149,7 +149,7 @@ export interface AttemptOpts {
   now?: number
 }
 
-interface AttemptRecord { id: string; at: number; uncertain?: boolean; consent?: boolean }
+interface AttemptRecord { id: string; at: number; uncertain?: boolean }
 
 /**
  * The key is per (user, service, lawyer, payment method), and survives price
@@ -174,7 +174,7 @@ function parseAttempt(raw: string | null | undefined, now: number): AttemptRecor
     const v = JSON.parse(raw) as Partial<AttemptRecord>
     if (!isUuid(v.id) || typeof v.at !== 'number') return null
     if (now - v.at > ATTEMPT_TTL_MS || v.at > now + 60_000) return null
-    return { id: v.id, at: v.at, uncertain: v.uncertain === true, consent: typeof v.consent === 'boolean' ? v.consent : undefined }
+    return { id: v.id, at: v.at, uncertain: v.uncertain === true }
   } catch { return null }
 }
 
@@ -230,25 +230,6 @@ export function isAttemptUncertain(
   return readAttempt(store, name, opts.now ?? Date.now())?.uncertain === true
 }
 
-/**
- * The open-offer choice travels with the attempt, so a retry after a reload
- * shows what was sent rather than asking again and silently ignoring the answer.
- */
-export function setAttemptConsent(
-  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, consent: boolean, opts: AttemptOpts = {},
-): void {
-  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
-  const rec = readAttempt(store, name, opts.now ?? Date.now())
-  if (rec) writeAttempt(store, name, { ...rec, consent })
-}
-
-export function getAttemptConsent(
-  store: KeyValueStore | null, slug: string, lawyerId: string, payMethod: PayMethod, opts: AttemptOpts = {},
-): boolean | null {
-  const name = requestKeyName(slug, lawyerId, payMethod, opts.userId)
-  return readAttempt(store, name, opts.now ?? Date.now())?.consent ?? null
-}
-
 /** Call once the order is confirmed (or the person starts over on purpose). */
 export function clearRequestId(
   store: KeyValueStore | null,
@@ -294,8 +275,6 @@ export interface PlaceOrderInput {
   /** What the platform adds on top of it, as shown beside it. */
   platformFeePaise?: number
   clientRequestId: string
-  /** May another verified lawyer take it if this one does not? The client must have chosen. */
-  openOfferConsent: boolean
 }
 
 /** What an order costs in all. The note is null where no platform fee is charged. */
@@ -596,7 +575,11 @@ export function refundChoices(o: Pick<OrderFacts, 'payMethod'>): RefundMethod[] 
 
 export const DEFAULT_REFUND_METHOD: RefundMethod = 'coins'
 
+/** The least a client writes when asking for a change. The server checks it too. */
+export const MIN_REVISION_NOTE = 5
+
 export function validateRevisionNote(note: string, max = 2000): string | null {
+  if (note.trim().length < MIN_REVISION_NOTE) return 'Tell your lawyer what to change.'
   if (note.trim().length > max) return `Keep the note under ${max} characters.`
   return null
 }
@@ -731,31 +714,64 @@ export function lawyerActions(status: string): LawyerAction[] {
   }
 }
 
-// ── Deliverable upload ────────────────────────────────────────────────────────
+// ── Files ─────────────────────────────────────────────────────────────────────
 
-export const DELIVERABLE_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const
-export const DELIVERABLE_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png'] as const
-export const DEFAULT_DELIVERABLE_MAX_MB = 15
+interface PickedFile { name: string; size: number; type: string }
 
-/**
- * Same limits as the server (PDF/JPG/PNG, ≤ maxMb), checked first so a 40 MB
- * file is refused instantly rather than after a long upload. The server remains
- * the authority; this only saves the person a wasted wait.
- */
-export function validateDeliverable(
-  file: { name: string; size: number; type: string },
-  maxMb: number = DEFAULT_DELIVERABLE_MAX_MB,
-): string | null {
-  const limit = Number.isFinite(maxMb) && maxMb > 0 ? maxMb : DEFAULT_DELIVERABLE_MAX_MB
+/** Checked before uploading, to save a wasted wait. The server remains the authority. */
+function validateFile(file: PickedFile, maxMb: number, types: readonly string[], extensions: readonly string[], refusal: string): string | null {
   if (file.size <= 0) return 'That file is empty.'
-  if (file.size > limit * 1024 * 1024) return `That file is over ${limit} MB. Please choose a smaller one.`
+  if (file.size > maxMb * 1024 * 1024) return `That file is over ${maxMb} MB. Please choose a smaller one.`
   const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : ''
-  const typeOk = (DELIVERABLE_TYPES as readonly string[]).includes(file.type)
-  const extOk = (DELIVERABLE_EXTENSIONS as readonly string[]).includes(ext)
   // Browsers sometimes report an empty type; accept on extension then and let
   // the server's own check decide. A present-but-wrong type is refused.
-  if (file.type ? !typeOk : !extOk) return 'Only PDF, JPG or PNG files can be delivered.'
+  return (file.type ? types.includes(file.type) : extensions.includes(ext)) ? null : refusal
+}
+
+/** What can be sent in the order chat. */
+export function validateChatFile(file: PickedFile): string | null {
+  return validateFile(file, 15, ['application/pdf', 'image/jpeg', 'image/png'], ['pdf', 'jpg', 'jpeg', 'png'], 'Only PDF, JPG or PNG files can be sent.')
+}
+
+export const DEFAULT_DELIVERABLE_MAX_MB = 20
+/** Files in one version. */
+export const MAX_DELIVERABLE_FILES = 10
+
+/** The files of one delivery: 1 to 10 PDFs. The first problem found, or null. */
+export function validateDeliverables(files: readonly PickedFile[], maxMb: number = DEFAULT_DELIVERABLE_MAX_MB): string | null {
+  if (files.length === 0) return 'Choose the finished document.'
+  if (files.length > MAX_DELIVERABLE_FILES) return `You can deliver up to ${MAX_DELIVERABLE_FILES} files at once.`
+  const limit = Number.isFinite(maxMb) && maxMb > 0 ? maxMb : DEFAULT_DELIVERABLE_MAX_MB
+  for (const f of files) {
+    const bad = validateFile(f, limit, ['application/pdf'], ['pdf'], 'Only PDF files can be delivered.')
+    if (bad) return files.length > 1 ? `${f.name}: ${bad}` : bad
+  }
   return null
+}
+
+/** Newest version first, each with its files. */
+export function groupVersions<T extends { version: number }>(files: readonly T[]): { version: number; files: T[] }[] {
+  const byVersion = new Map<number, T[]>()
+  for (const f of files) byVersion.set(f.version, [...(byVersion.get(f.version) ?? []), f])
+  return [...byVersion].map(([version, list]) => ({ version, files: list })).sort((a, b) => b.version - a.version)
+}
+
+// ── Where the work stands, in the lawyer's words ──────────────────────────────
+
+const WORK_LABEL: Record<string, string> = {
+  draft: 'Draft',
+  revision_1: 'Revision 1',
+  revision_2: 'Revision 2',
+  revision_3: 'Revision 3 (free)',
+  revision_3_paid: 'Revision 3 (paid)',
+  delivered: 'Delivered',
+  approved: 'Approved',
+  disputed: 'Disputed',
+}
+
+/** Null for one we do not know, so the caller falls back to the order's status. */
+export function workLabel(status: string | null | undefined): string | null {
+  return (status && WORK_LABEL[status]) || null
 }
 
 // ── Lawyer pricing ────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useRefreshOnFocus } from '@/hooks/useRefreshOnFocus'
+import { RevisionAlert } from '@/components/lawyer-portal/RevisionAlert'
 import { PushToggle } from '@/components/lawyer-portal/PushToggle'
 import Link from 'next/link'
 import { apiGetLawyerMe, apiGetPortalConsultations, apiGetLawyerStats, type LawyerMe, type LawyerStats, type PortalConsultation } from '@/lib/api'
@@ -138,8 +139,10 @@ export default function LawyerDashboardPage() {
       <div className="mb-8">
         <p className="text-slate-500 text-sm mb-1">{today}</p>
         <h1 className="text-white text-2xl font-bold">Good {new Date().getHours() < 12 ? 'Morning' : new Date().getHours() < 17 ? 'Afternoon' : 'Evening'}, {profile?.name?.split(' ')[0] ?? 'Advocate'}</h1>
-        <p className="text-slate-400 text-sm mt-1">Here's your practice overview for today.</p>
+        <p className="text-slate-400 text-sm mt-1">Here&apos;s your practice overview for today.</p>
       </div>
+
+      <RevisionAlert />
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
@@ -157,7 +160,7 @@ export default function LawyerDashboardPage() {
         <StatCard
           label="Earned this month"
           value={stats ? `₹${stats.earnedThisMonth}` : '—'}
-          sub="Before commission"
+          sub="Consultations and accepted documents, after commission and TDS"
           color="#34d399"
         />
         <StatCard
@@ -178,7 +181,7 @@ export default function LawyerDashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-[#0E1220] border border-white/8 rounded-2xl p-5">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-white font-semibold">Today's Consultations</h2>
+            <h2 className="text-white font-semibold">Today&apos;s Consultations</h2>
             <Link href="/lawyer-dashboard/consultations" className="text-[#C9A227] text-xs hover:underline">View all</Link>
           </div>
           {loading ? (
