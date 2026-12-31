@@ -7,7 +7,7 @@ import { motion } from 'framer-motion'
 import { LXLogoMark } from '@/components/ui/LXLogo'
 import {
   LayoutDashboard, Users, UserCircle, Wallet, ShieldAlert,
-  FileText, FileCheck, SlidersHorizontal, BarChart3, Newspaper, ScrollText, Zap, Scale, LogOut, Menu, X, UserCog, Bell, LifeBuoy,
+  FileText, FileCheck, FileX, SlidersHorizontal, BarChart3, Newspaper, ScrollText, Zap, Scale, LogOut, Menu, X, UserCog, Bell, LifeBuoy,
 } from 'lucide-react'
 import { apiLogout, apiGetAdminStats, SESSION_EXPIRED_EVENT } from '@/lib/api'
 import { useSessionCheck } from '@/hooks/useSessionCheck'
@@ -23,6 +23,7 @@ const NAV_ITEMS = [
   { label: 'Support',   href: '/admin/tickets',       icon: LifeBuoy },
   { label: 'Documents', href: '/admin/documents',     icon: FileText },
   { label: 'Reviews',   href: '/admin/order-reviews', icon: FileCheck },
+  { label: 'Add-on declines', href: '/admin/addon-declines', icon: FileX },
   { label: 'Analytics', href: '/admin/analytics',     icon: BarChart3 },
   { label: 'Shorts',    href: '/admin/shorts',        icon: Zap },
   { label: 'Rights',    href: '/admin/knowledge',     icon: Scale },

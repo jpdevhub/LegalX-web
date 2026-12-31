@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
-import { ApiError, apiGetAdminTicket, apiReplyAdminTicket, type AdminTicketDetail } from '@/lib/api'
+import { ApiError, apiCloseAdminTicket, apiGetAdminTicket, apiReplyAdminTicket, type AdminTicketDetail } from '@/lib/api'
 import { isUuid, toLoadState, type LoadState } from '@/lib/orderLogic'
 import { MAX_REPLY, replyProblem, ticketAcceptsReplies } from '@/lib/adminTickets'
 import { StatusBadge, ErrorState, SkeletonRows, Toast, formatDateTime } from '@/components/admin/AdminUI'
@@ -32,6 +32,7 @@ export default function AdminTicketPage() {
   const [state, setState] = useState<LoadState<AdminTicketDetail>>({ status: 'loading' })
   const [reply, setReply] = useState('')
   const [busy, setBusy] = useState(false)
+  const [closing, setClosing] = useState(false)
   const [replyError, setReplyError] = useState<string | null>(null)
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null)
 
@@ -81,6 +82,20 @@ export default function AdminTicketPage() {
     } finally {
       setBusy(false)
     }
+  }
+
+  const close = async () => {
+    setBusy(true)
+    try {
+      await apiCloseAdminTicket(id)
+      setState(s => s.status === 'ok' ? { status: 'ok', data: { ...s.data, status: 'closed' } } : s)
+      setToast({ msg: 'Ticket closed.', tone: 'success' })
+    } catch (err) {
+      setToast({ msg: (err as Error)?.message || 'Could not close this ticket.', tone: 'error' })
+    }
+    await refresh()
+    setClosing(false)
+    setBusy(false)
   }
 
   const back = (
@@ -158,8 +173,27 @@ export default function AdminTicketPage() {
             disabled={busy}
             className="mt-3 h-11 px-6 rounded-lg bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14] font-bold text-sm transition-colors disabled:opacity-60"
           >
-            {busy ? 'Sending…' : 'Send reply'}
+            {busy && !closing ? 'Sending…' : 'Send reply'}
           </button>
+          {!closing ? (
+            <button
+              onClick={() => setClosing(true)}
+              disabled={busy}
+              className="mt-3 ml-3 h-11 px-5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-slate-200 font-semibold text-sm transition-colors disabled:opacity-60"
+            >
+              Close ticket
+            </button>
+          ) : (
+            <div className="mt-4 p-4 rounded-xl bg-white/[0.03] border border-white/8">
+              <p className="text-sm text-slate-300">
+                Close this ticket? Neither side can add to it afterwards.{reply.trim() && ' Your unsent reply will not be sent.'}
+              </p>
+              <div className="mt-3 flex gap-3">
+                <button onClick={() => void close()} disabled={busy} className="h-10 px-4 rounded-lg bg-[#C9A227] hover:bg-[#D4AF37] text-[#0A0D14] font-bold text-sm disabled:opacity-60">{busy ? 'Closing…' : 'Yes, close it'}</button>
+                <button onClick={() => setClosing(false)} disabled={busy} className="h-10 px-4 rounded-lg border border-white/15 text-slate-200 font-semibold text-sm">Keep it open</button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/8 text-sm text-slate-400">

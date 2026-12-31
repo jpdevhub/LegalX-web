@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import { motion } from 'framer-motion'
 import { apiGetDisputes, apiUpdateDispute, type AdminDispute, type DisputeStatus } from '@/lib/api'
 import {
@@ -188,6 +189,12 @@ export default function AdminDisputesPage() {
               </div>
             </div>
 
+            {active.service_order_id && (
+              <p className="mb-4 text-sm text-slate-400">
+                Closing a dispute moves no money. To refund or cancel,{' '}
+                <Link href={`/admin/documents/${active.service_order_id}`} className="underline text-[#C9A227]">open the order</Link>.
+              </p>
+            )}
             {active.service_order_id && active.status !== 'resolved' && (
               <div className="mb-4"><ChatReveal key={active.service_order_id} orderId={active.service_order_id} /></div>
             )}

@@ -18,14 +18,13 @@ import { Modal, ErrorState, SkeletonRows, Toast, formatDateTime } from '@/compon
 interface Loaded { order: OrderDetail; timeline: OrderTimelineEntry[] }
 type Action = 'cancel' | 'refund' | 'reassign' | 'release'
 
-const METHOD_LABEL: Record<string, string> = { coins: 'LX coins', razorpay: 'Original payment method' }
+const METHOD_LABEL: Record<string, string> = { coins: 'Wallet (instant)', razorpay: 'Bank (5–7 days)' }
 
 const field = 'w-full h-11 px-3 rounded-lg bg-[#1A1D24] border border-white/15 text-white text-sm focus:outline-none focus:border-[#C9A227]/60'
 const label = 'block text-xs font-semibold text-slate-300 mb-1.5 uppercase tracking-wide'
 
 function refundLine(r: Extract<AdminRefund, { ok: true }>): string {
-  const bonus = r.bonusPaise ? ` plus ${formatPaise(r.bonusPaise)} bonus` : ''
-  return `${formatPaise(r.amountPaise)}${bonus} refunded to ${r.method === 'coins' ? 'LX coins' : 'the original payment method'}.`
+  return `${formatPaise(r.amountPaise)} refunded to ${r.method === 'coins' ? 'the client’s wallet' : 'the client’s bank'}.`
 }
 
 export default function AdminOrderPage() {
@@ -153,27 +152,7 @@ export default function AdminOrderPage() {
       </section>
 
       {/* Mounted per action, so each one opens with an empty form. */}
-      {action === 'cancel' && (
-        <ActionModal
-          title="Cancel this order"
-          confirmLabel="Cancel and refund"
-          destructive
-          onClose={() => setAction(null)}
-          onRefresh={load}
-          run={async () => {
-            const { refund } = await apiAdminCancelOrder(order.id)
-            // The cancellation stands even when the money could not be returned.
-            await (refund.ok
-              ? finish(`Order cancelled. ${refundLine(refund)}`)
-              : finish(`Order cancelled, but the refund failed: ${refund.error}. Use Refund to try again.`, 'error'))
-          }}
-        >
-          <p className="text-sm text-slate-400 leading-relaxed">
-            The order closes for the client and the lawyer, and the client is refunded in full
-            {order.refund.method ? '' : ' in LX coins'}. This cannot be undone.
-          </p>
-        </ActionModal>
-      )}
+      {action === 'cancel' && <CancelModal order={order} onClose={() => setAction(null)} onRefresh={load} onDone={finish} />}
       {action === 'release' && (
         <ActionModal
           title="Release the earning"
@@ -270,13 +249,54 @@ interface FormProps {
   order: OrderDetail
   onClose: () => void
   onRefresh: () => Promise<void>
-  onDone: (msg: string) => Promise<void>
+  onDone: (msg: string, tone?: 'success' | 'error') => Promise<void>
+}
+
+/** Where the money may go. An earlier refund has already chosen; wallet money only ever goes back to the wallet. */
+function refundMethods(order: OrderDetail): RefundMethod[] {
+  const pinned = order.refund.method as RefundMethod | null
+  return pinned ? [pinned] : refundChoices({ payMethod: order.payMethod as 'coins' | 'razorpay' })
+}
+
+function MethodSelect({ choices, value, onChange }: { choices: RefundMethod[]; value: RefundMethod; onChange: (m: RefundMethod) => void }) {
+  return (
+    <div>
+      <label htmlFor="refund-method" className={label}>Refund to</label>
+      <select id="refund-method" value={value} onChange={e => onChange(e.target.value as RefundMethod)} disabled={choices.length === 1} className={`${field} disabled:opacity-60`}>
+        {choices.map(c => <option key={c} value={c}>{METHOD_LABEL[c]}</option>)}
+      </select>
+    </div>
+  )
+}
+
+function CancelModal({ order, onClose, onRefresh, onDone }: FormProps) {
+  const choices = refundMethods(order)
+  const [method, setMethod] = useState<RefundMethod>(choices[0])
+  return (
+    <ActionModal
+      title="Cancel this order"
+      confirmLabel="Cancel and refund"
+      destructive
+      onClose={onClose}
+      onRefresh={onRefresh}
+      run={async () => {
+        const { refund } = await apiAdminCancelOrder(order.id, method)
+        // The cancellation stands even when the money could not be returned.
+        await (refund.ok
+          ? onDone(`Order cancelled. ${refundLine(refund)}`)
+          : onDone(`Order cancelled, but the refund failed: ${refund.error}. Use Refund to try again.`, 'error'))
+      }}
+    >
+      <p className="text-sm text-slate-400 leading-relaxed mb-4">
+        The order closes for the client and the lawyer, and the client gets back what they paid less the platform fee. This cannot be undone.
+      </p>
+      <MethodSelect choices={choices} value={method} onChange={setMethod} />
+    </ActionModal>
+  )
 }
 
 function RefundModal({ order, onClose, onRefresh, onDone }: FormProps) {
-  // One order refunds by one method, so an earlier refund has already chosen it.
-  const pinned = order.refund.method as RefundMethod | null
-  const choices: RefundMethod[] = pinned ? [pinned] : refundChoices({ payMethod: order.payMethod as 'coins' | 'razorpay' })
+  const choices = refundMethods(order)
   const [method, setMethod] = useState<RefundMethod>(choices[0])
   const [partial, setPartial] = useState(false)
   const [amount, setAmount] = useState('')
@@ -322,12 +342,7 @@ function RefundModal({ order, onClose, onRefresh, onDone }: FormProps) {
             {amount && amountError && <p className="mt-1.5 text-xs text-rose-400">{amountError}</p>}
           </div>
         )}
-        <div>
-          <label htmlFor="refund-method" className={label}>Refund to</label>
-          <select id="refund-method" value={method} onChange={e => setMethod(e.target.value as RefundMethod)} disabled={choices.length === 1} className={`${field} disabled:opacity-60`}>
-            {choices.map(c => <option key={c} value={c}>{METHOD_LABEL[c]}</option>)}
-          </select>
-        </div>
+        <MethodSelect choices={choices} value={method} onChange={setMethod} />
         <div>
           <label htmlFor="refund-reason" className={label}>Reason (required)</label>
           <textarea

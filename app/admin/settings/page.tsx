@@ -15,7 +15,6 @@ const HELP: Record<string, string> = {
   platform_fee_rate: 'Platform fee as a fraction, 0.2 = 20% (new orders only)',
   chat_max_per_minute: 'Messages (and uploads) per person per minute',
   document_min_price_paise: 'Smallest document price, in paise',
-  refund_coin_bonus_paise: 'Bonus on a refund to coins, in paise',
   deliverable_max_mb: 'Largest delivered file, in MB',
   mask_flag_threshold: 'Contact-sharing attempts before admins are alerted',
 }

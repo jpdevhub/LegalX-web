@@ -4,23 +4,18 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
-  apiGetWallet, apiCreateTopupOrder, apiVerifyTopup, openRazorpayCheckout, CheckoutCancelled,
-  type WalletSummary,
+  apiGetWallet, apiGetCoinPacks, apiCreateTopupOrder, apiVerifyTopup, openRazorpayCheckout, CheckoutCancelled,
+  type CoinPack, type WalletSummary,
 } from '@/lib/api'
+import { bucketLine, customTopUp } from '@/lib/walletText'
 import { useSessionCheck } from '@/hooks/useSessionCheck'
 import { SessionUnavailable } from '@/components/ui/SessionUnavailable'
 
 /**
- * The client's wallet.
- *
- * Two balances are shown separately and deliberately. The free grant is not
- * money — it cannot be refunded or withdrawn — and a single combined figure
- * would lose that distinction at exactly the moment somebody asks for their
- * money back. Consultations spend the grant first, so nobody is charged while
- * they still have credit left.
+ * The client's wallet: one total to spend, with a line saying what it is made of
+ * and when the credits in it expire. The server decides what is spent first.
+ * Packs and their bonus coins are the server's too.
  */
-
-const AMOUNTS = [200, 500, 1000, 2000]
 
 function rupees(paise: number): string {
   return `₹${(paise / 100).toFixed(2).replace(/\.00$/, '')}`
@@ -37,7 +32,8 @@ export default function WalletPage() {
 
   const [wallet, setWallet] = useState<WalletSummary | null>(null)
   const [loading, setLoading] = useState(true)
-  const [amount, setAmount] = useState(500)
+  const [packs, setPacks] = useState<CoinPack[]>([])
+  const [packId, setPackId] = useState<string | null>(null)
   const [custom, setCustom] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -56,8 +52,12 @@ export default function WalletPage() {
     let cancelled = false
     ;(async () => {
       try {
-        const w = await apiGetWallet()
-        if (!cancelled) setWallet(w)
+        // Without the packs a hand-typed amount still works.
+        const [w, p] = await Promise.all([apiGetWallet(), apiGetCoinPacks().catch(() => [])])
+        if (cancelled) return
+        setWallet(w)
+        setPacks(p)
+        setPackId((p.find(x => x.popular) ?? p[0])?.id ?? null)
       } catch (err: unknown) {
         if (!cancelled) setError((err as Error)?.message || 'Could not load your wallet.')
       } finally {
@@ -67,17 +67,18 @@ export default function WalletPage() {
     return () => { cancelled = true }
   }, [session, router])
 
-  const chosenPaise = Math.round((custom ? Number(custom) : amount) * 100)
-  const validAmount = Number.isFinite(chosenPaise) && chosenPaise >= 10000
+  const pack = custom ? null : packs.find(p => p.id === packId) ?? null
+  const typed = custom ? customTopUp(custom) : null
+  const chosenPaise = pack ? pack.priceRupees * 100 : typed && 'rupees' in typed ? typed.rupees * 100 : null
 
   const topUp = async () => {
-    if (!validAmount || busy) return
+    if (chosenPaise === null || busy) return
     setBusy(true)
     setError(null)
     setDone(null)
 
     try {
-      const order = await apiCreateTopupOrder(chosenPaise)
+      const order = await apiCreateTopupOrder(chosenPaise, undefined, pack?.id)
 
       await openRazorpayCheckout({
         keyId: order.keyId,
@@ -88,13 +89,12 @@ export default function WalletPage() {
         onPaid: async r => {
           // The balance moves here, after the server checks the signature —
           // never on the browser saying the payment worked.
-          const res = await apiVerifyTopup({
+          await apiVerifyTopup({
             razorpayOrderId: r.razorpay_order_id,
             razorpayPaymentId: r.razorpay_payment_id,
             razorpaySignature: r.razorpay_signature,
           })
-          setDone(`Added ${rupees(chosenPaise)} to your wallet.`)
-          setWallet(w => (w ? { ...w, walletPaise: res.walletPaise, spendablePaise: w.freeCreditPaise + res.walletPaise } : w))
+          setDone(`Added ${rupees(pack ? pack.totalCoins * 100 : chosenPaise)} to your wallet.`)
           await refresh()
         },
       })
@@ -142,78 +142,70 @@ export default function WalletPage() {
           </div>
         )}
 
-        {/* Balances, kept apart on purpose */}
-        <div className="grid grid-cols-2 gap-3 mt-6">
-          <div className="p-4 rounded-xl bg-[#0E1220] border border-white/8">
-            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Wallet</p>
-            <p className="text-2xl font-bold text-white mt-1 tabular-nums">
-              {rupees(wallet?.walletPaise ?? 0)}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-1">Money you added</p>
-          </div>
-          <div className="p-4 rounded-xl bg-[#C9A227]/[0.07] border border-[#C9A227]/25">
-            <p className="text-[11px] font-semibold text-[#D4AF37] uppercase tracking-wide">Free credit</p>
-            <p className="text-2xl font-bold text-white mt-1 tabular-nums">
-              {rupees(wallet?.freeCreditPaise ?? 0)}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-1">Spent first, not refundable</p>
-          </div>
+        <div className="mt-6 p-5 rounded-xl bg-[#0E1220] border border-white/8">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Available to spend</p>
+          <p className="text-3xl font-bold text-white mt-1 tabular-nums">{wallet ? rupees(wallet.spendablePaise) : '—'}</p>
+          {wallet?.buckets && bucketLine(wallet.buckets) && (
+            <p className="text-xs text-slate-400 mt-2">{bucketLine(wallet.buckets)}</p>
+          )}
+          <p className="text-[11px] text-slate-500 mt-2">
+            Welcome and bonus credit is spent first. Coins are for LegalX services and are not paid out to a bank or card.
+          </p>
         </div>
-
-        <p className="text-sm text-slate-400 mt-3">
-          Available to spend{' '}
-          <span className="text-white font-semibold tabular-nums">
-            {rupees(wallet?.spendablePaise ?? 0)}
-          </span>
-        </p>
 
         {/* Top up */}
         <div className="mt-8 p-5 rounded-xl bg-[#0E1220] border border-white/8">
           <h2 className="text-sm font-semibold text-white mb-3">Add money</h2>
 
-          <div className="grid grid-cols-4 gap-2">
-            {AMOUNTS.map(a => (
-              <button
-                key={a}
-                onClick={() => { setAmount(a); setCustom('') }}
-                className={`h-11 rounded-lg border text-sm font-semibold transition-colors ${
-                  !custom && amount === a
-                    ? 'bg-[#C9A227] border-[#C9A227] text-[#0A0D14]'
-                    : 'bg-white/[0.04] border-white/12 text-slate-200 hover:border-white/25'
-                }`}
-              >
-                ₹{a}
-              </button>
-            ))}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="group" aria-label="Coin packs">
+            {packs.map(p => {
+              const on = pack?.id === p.id
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => { setPackId(p.id); setCustom('') }}
+                  aria-pressed={on}
+                  className={`p-3 rounded-lg border text-left transition-colors ${
+                    on ? 'bg-[#C9A227] border-[#C9A227] text-[#0A0D14]' : 'bg-white/[0.04] border-white/12 text-slate-200 hover:border-white/25'
+                  }`}
+                >
+                  <span className="block text-base font-bold tabular-nums">₹{p.priceRupees.toLocaleString('en-IN')}</span>
+                  <span className={`block text-xs ${on ? '' : 'text-slate-400'}`}>
+                    {p.totalCoins.toLocaleString('en-IN')} coins{p.bonusCoins > 0 ? ` (+${p.bonusCoins.toLocaleString('en-IN')})` : ''}
+                  </span>
+                  {(p.popular || p.bestValue) && (
+                    <span className={`block mt-1 text-[11px] font-semibold ${on ? '' : 'text-[#D4AF37]'}`}>{p.popular ? 'Popular' : 'Best Value'}</span>
+                  )}
+                </button>
+              )
+            })}
           </div>
 
-          <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wide mt-4 mb-1.5">
-            Or another amount
+          <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wide mt-4 mb-1.5" htmlFor="custom-amount">
+            Another amount, without bonus coins
           </label>
           <div className="relative">
             <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm">₹</span>
             <input
-              type="number"
-              min={100}
+              id="custom-amount"
+              inputMode="numeric"
               value={custom}
               onChange={e => setCustom(e.target.value)}
-              placeholder="500"
+              placeholder="100 to 1,00,000"
               className="w-full h-11 pl-8 pr-3.5 rounded-lg bg-white/[0.06] border border-white/12 text-white text-sm placeholder:text-slate-600 focus:outline-none focus:border-[#C9A227]/60"
             />
           </div>
-          {custom && !validAmount && (
-            <p className="text-xs text-amber-400 mt-1.5">The smallest top-up is ₹100.</p>
-          )}
+          {typed && 'error' in typed && <p className="text-xs text-amber-400 mt-1.5">{typed.error}</p>}
 
           {error && <p className="text-xs text-red-400 mt-3">{error}</p>}
           {done && <p className="text-xs text-emerald-400 mt-3">{done}</p>}
 
           <button
             onClick={topUp}
-            disabled={!validAmount || busy}
+            disabled={chosenPaise === null || busy}
             className="w-full h-12 mt-4 rounded-xl bg-[#C9A227] hover:bg-[#E5C050] text-[#0A0D14] font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {busy ? 'Opening checkout…' : `Add ${rupees(chosenPaise || 0)}`}
+            {busy ? 'Opening checkout…' : chosenPaise === null ? 'Choose an amount' : `Pay ${rupees(chosenPaise)}`}
           </button>
 
           <p className="text-[11px] text-slate-600 mt-2.5 text-center">

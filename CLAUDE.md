@@ -39,6 +39,15 @@ What already exists here: the public marketing/SEO site, the client area, Agora
   only; all data goes through the backend API (`lib/api.ts`).
 - **Money is decided on the server.** UIs display server numbers; never compute
   totals (prices, bonuses, per-minute charges, earnings, payouts).
+- **Wallet:** one total, with a line for its buckets (`lib/walletText.ts`): purchased (never
+  expires), welcome (₹100, 3 months from signup), bonus (30 days). Spent welcome, bonus,
+  purchased. One-way: coins are never paid out to a bank or card. Packs come from the server.
+- **Refund = what was paid less the ₹7 fee**, no bonus. Paid from the wallet: back to the
+  same buckets, without asking. Paid by card: ask wallet (instant) or bank (5–7 days).
+- **Extra work:** the lawyer has two single-use boxes (75%, then 50% of the order price).
+  The client accepts and pays, or declines with a reason of 10+ characters. No counter-offer.
+  Two revisions are free; past them the lawyer does it free, quotes up to the order price,
+  or refuses. Limits and `actions` come from `GET /api/orders/:id/room`.
 - **Web auth** = HttpOnly cookie `lx_access_token` + CSRF header `x-csrf-token`
   (token from `csrf_token` cookie / `GET /api/auth/csrf`). Role from
   `accounts.role`. The admin panel and lawyer PWA use this same cookie auth.
@@ -91,6 +100,8 @@ lib/
   lawyers.ts          lawyer directory helpers (no fallback data — G9 resolved)
   orders.ts           document-order API calls (lawyer-priced flow)
   orderLogic.ts       pure money/order rules, tested: `npm test`
+  orderRoom.ts        order-room API calls; orderRoomLogic.ts its pure rules, tested
+  walletText.ts       wallet and refund wording, tested
   knowledge.ts  gonePaths.ts  utils.ts
 public/manifest.json  single installable PWA (standalone, theme #0A0D14)
 proxy.ts              dev proxy to the backend API

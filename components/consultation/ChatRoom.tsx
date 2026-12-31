@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   apiEndConsultation,
@@ -12,6 +12,7 @@ import {
 } from '@/lib/api'
 import { estimateCostPaise, serverCost } from '@/lib/consultationCost'
 import { formatPaise } from '@/lib/orderLogic'
+import { mergeTranscript, withOlder } from '@/lib/chatPages'
 import TopUpPanel, { rememberHold } from './TopUpPanel'
 
 /**
@@ -59,6 +60,9 @@ function sizeOf(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+/** On screen before the server has saved it. */
+const isPending = (m: ChatMessage) => m.id.startsWith('pending-')
+
 export default function ChatRoom({
   consultationId, viewerRole, counterpartName, feePerMinute,
 }: Props) {
@@ -87,6 +91,23 @@ export default function ChatRoom({
   const atBottomRef = useRef(true)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  // The saved messages on screen. Kept beside the state because a poll and an
+  // older page can land together, and each must build on what the other left.
+  const savedRef = useRef<ChatMessage[]>([])
+  // Goes up when the transcript starts again, so an older page asked for before
+  // that is dropped instead of leaving a gap.
+  const generationRef = useRef(0)
+  // Distance from the end to hold while older messages go in above.
+  const holdRef = useRef<number | null>(null)
+
+  const showSaved = useCallback((next: ChatMessage[], sentId?: string) => {
+    if (next === savedRef.current && !sentId) return
+    savedRef.current = next
+    setMessages(prev => [...next, ...prev.filter(m => isPending(m) && m.id !== sentId)])
+  }, [])
+
   // ── History and polling ────────────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false
@@ -106,11 +127,12 @@ export default function ChatRoom({
         setExhausted(res.exhausted)
         setHeldMinutes(res.heldMinutes ?? null)
         if (res.status === 'completed' || res.status === 'cancelled') setClosedByOther(true)
-        setMessages(prev => {
-          const sameLength = prev.length === res.messages.length
-          const sameTail = prev[prev.length - 1]?.id === res.messages[res.messages.length - 1]?.id
-          return sameLength && sameTail ? prev : res.messages
-        })
+        const merged = mergeTranscript(savedRef.current, res.messages)
+        if (merged.restarted) {
+          generationRef.current += 1
+          setHasOlder(Boolean(res.hasMore))
+        }
+        showSaved(merged.messages)
         if (initial) setError(null)
       } catch (err: unknown) {
         if (!cancelled && initial) setError((err as Error)?.message || 'Could not open this conversation.')
@@ -122,7 +144,7 @@ export default function ChatRoom({
     void pull(true)
     const id = setInterval(() => { if (!document.hidden) void pull() }, POLL_MS)
     return () => { cancelled = true; clearInterval(id) }
-  }, [consultationId, viewerRole])
+  }, [consultationId, viewerRole, showSaved])
 
   const live = Boolean(startedAt) && !endedAt && !ended && !closedByOther
 
@@ -161,12 +183,35 @@ export default function ChatRoom({
 
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el && atBottomRef.current) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (holdRef.current !== null) {
+      el.scrollTop = el.scrollHeight - holdRef.current
+      holdRef.current = null
+    } else if (atBottomRef.current) el.scrollTop = el.scrollHeight
   }, [messages])
 
-  // ── Sending ────────────────────────────────────────────────────────────────
-  const push = (m: ChatMessage) => setMessages(prev => [...prev, m])
+  const loadOlder = async () => {
+    const oldest = savedRef.current[0]
+    if (!oldest || loadingOlder) return
+    const generation = generationRef.current
+    setLoadingOlder(true)
+    try {
+      const page = await apiGetMessages(consultationId, oldest.id)
+      if (generation === generationRef.current) {
+        const next = withOlder(savedRef.current, page.messages)
+        const el = scrollRef.current
+        if (el && next !== savedRef.current) holdRef.current = el.scrollHeight - el.scrollTop
+        showSaved(next)
+        setHasOlder(Boolean(page.hasMore))
+      }
+    } catch (err: unknown) {
+      setError((err as Error)?.message || 'Could not load older messages.')
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
 
+  // ── Sending ────────────────────────────────────────────────────────────────
   const send = async () => {
     const content = draft.trim()
     if (!content || sending) return
@@ -184,11 +229,11 @@ export default function ChatRoom({
       content,
       created_at: new Date().toISOString(),
     }
-    push(optimistic)
+    setMessages(prev => [...prev, optimistic])
 
     try {
       const { message } = await apiSendMessage(consultationId, { content })
-      setMessages(prev => prev.map(m => (m.id === optimistic.id ? message : m)))
+      showSaved(withOlder(savedRef.current, [message]), optimistic.id)
     } catch (err: unknown) {
       setMessages(prev => prev.filter(m => m.id !== optimistic.id))
       setDraft(content) // handed back, not lost
@@ -220,7 +265,7 @@ export default function ChatRoom({
         attachmentSize: up.size,
       })
       setDraft('')
-      push(message)
+      showSaved(withOlder(savedRef.current, [message]))
     } catch (err: unknown) {
       setError((err as Error)?.message || 'That document did not send.')
     } finally {
@@ -391,10 +436,21 @@ export default function ChatRoom({
               </p>
             </div>
           ) : (
+            <>
+            {hasOlder && (
+              <button
+                type="button"
+                onClick={() => void loadOlder()}
+                disabled={loadingOlder}
+                className="self-center mb-3 px-4 py-2 rounded-full border border-white/15 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-60"
+              >
+                {loadingOlder ? 'Loading…' : 'Load older messages'}
+              </button>
+            )}
             <ul className="space-y-2">
               {messages.map((m, i) => {
                 const mine = m.sender_id === selfId
-                const pending = m.id.startsWith('pending-')
+                const pending = isPending(m)
                 // A date marker only where the day actually changes.
                 const prev = messages[i - 1]
                 const newDay = !prev ||
@@ -465,6 +521,7 @@ export default function ChatRoom({
                 )
               })}
             </ul>
+            </>
           )}
         </div>
       </div>

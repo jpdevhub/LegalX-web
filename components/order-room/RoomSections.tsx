@@ -5,6 +5,7 @@ import type { Room } from '@/lib/orderRoom'
 import { Addons } from './Addons'
 import { OrderCall } from './OrderCall'
 import { OrderChat } from './OrderChat'
+import { ReportProblem } from './ReportProblem'
 import { Revisions } from './Revisions'
 import { card, heading } from './ui'
 
@@ -32,6 +33,7 @@ export function RoomSections({ orderId, room, onChanged }: { orderId: string; ro
       </section>
       <Addons orderId={orderId} room={room} onChanged={onChanged} />
       <Revisions orderId={orderId} room={room} onChanged={onChanged} />
+      {room.actions.reportProblem && <ReportProblem orderId={orderId} onChanged={onChanged} />}
     </>
   )
 }

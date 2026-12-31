@@ -431,7 +431,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                       </span>
                       <span className="block text-[12px] text-muted mt-1">
                         {creditCounts
-                          ? 'Your welcome credit is used first, then the coins you have bought. If the order is refunded, the welcome credit comes back as welcome credit.'
+                          ? 'Welcome and bonus credit is used first, then the coins you have bought. A refund goes back where the money came from, and credit keeps its expiry date.'
                           : 'Only coins you have bought can pay for documents, not your free consultation credit.'}
                       </span>
                     </span>
@@ -458,8 +458,8 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 <p className="text-body-sm text-body-text dark:text-slate-400 mb-3">Choose one to continue.</p>
                 <div className="space-y-3">
                   {([
-                    [true, 'Another verified lawyer', 'Offer my order to another verified lawyer. I never pay more: any price difference returns to me as LX coins. If nobody takes it, I am refunded in full.'],
-                    [false, 'Refund me', 'Cancel the order and refund me in full.'],
+                    [true, 'Another verified lawyer', 'Offer my order to another verified lawyer. I never pay more: any price difference returns to me as LX coins. If nobody takes it, the document price is refunded.'],
+                    [false, 'Refund me', 'Cancel the order and refund the document price.'],
                   ] as const).map(([value, title, detail]) => (
                     <label key={title} className={`flex gap-3 p-4 rounded-xl border cursor-pointer ${consent === value ? 'border-primary bg-primary/5' : 'border-hairline dark:border-white/15'}`}>
                       <input type="radio" name="open-offer" required checked={consent === value} onChange={() => setConsent(value)} disabled={busy || (uncertain && consent !== null)} className="mt-1" />
@@ -545,7 +545,7 @@ export function Checkout({ doc, lawyerId }: { doc: LegalDocument; lawyerId: stri
                 )}
                 <ul className="mt-4 space-y-2 text-[12px] text-body-text dark:text-slate-400">
                   <li>The lawyer has {windowHours ? `${windowHours} hours` : 'a set time'} to accept.</li>
-                  <li>Until they accept, you can cancel and choose your refund: LX coins (default) or your original payment.</li>
+                  <li>Until they accept, you can cancel and get the document price back: to your wallet, or to your bank if you paid by UPI, card or netbanking.</li>
                   <li>Review the finished document, ask for revisions, then approve.</li>
                 </ul>
               </div>

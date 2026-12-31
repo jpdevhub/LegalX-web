@@ -8,6 +8,7 @@
  */
 
 import type { BankDetailsInput } from './bankDetails'
+import type { WalletBuckets } from './walletText'
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:4000'
 const CSRF_COOKIE_NAME = 'csrf_token'
@@ -808,14 +809,17 @@ export async function apiGetAccountImpact(id: string): Promise<AccountImpact> {
   return apiFetch(`/api/admin/accounts/${id}/impact`)
 }
 
-/**
- * Suspends or reactivates an account. Check failures with isEndpointMissing: the
- * backend has this for advocates (from P3b), and not yet for clients.
- */
-export async function apiSetAccountStatus(id: string, role: string | null, status: 'suspended' | 'active'): Promise<void> {
+/** Suspends or reactivates an account. A client's suspension needs a reason, kept in the audit log. */
+export async function apiSetAccountStatus(
+  id: string, role: string | null, status: 'suspended' | 'active', reason?: string,
+): Promise<void> {
+  if (role !== 'lawyer' && status === 'suspended') {
+    await apiFetch(`/api/admin/accounts/${id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) })
+    return
+  }
   await apiFetch(`/api/admin/${role === 'lawyer' ? 'lawyers' : 'accounts'}/${id}/status`, {
     method: 'PATCH',
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, ...(reason ? { reason } : {}) }),
   })
 }
 
@@ -877,6 +881,7 @@ export interface AdminClientDetail {
     last_login_at: string | null
   }
   wallet: { id: string; balance: number; currency: string; updated_at: string } | null
+  buckets?: WalletBuckets
   transactions: WalletTransaction[]
   disputes: { id: string; reason: string; status: string; created_at: string; resolution_note: string | null }[]
   consultations: { id: string; type: string; status: string; total_amount: number | null; started_at: string | null }[]
@@ -891,11 +896,13 @@ export async function apiAdjustClientWallet(
   id: string,
   amount: number,
   type: 'credit' | 'debit',
-  reason: string
+  reason: string,
+  /** Credit only: 'bonus' expires in 30 days, 'purchased' never does. */
+  bucket: 'bonus' | 'purchased',
 ): Promise<{ balance: number; previousBalance: number }> {
   return apiFetch(`/api/admin/clients/${id}/wallet`, {
     method: 'PATCH',
-    body: JSON.stringify({ amount, type, reason }),
+    body: JSON.stringify({ amount, type, bucket, reason }),
   })
 }
 
@@ -1009,6 +1016,28 @@ export async function apiReplyAdminTicket(id: string, message: string): Promise<
     method: 'POST',
     body: JSON.stringify({ message }),
   })).message
+}
+
+export async function apiCloseAdminTicket(id: string): Promise<void> {
+  await apiFetch(`/api/admin/tickets/${id}/close`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+// ── Admin: declined extra work ────────────────────────────────────────────────
+
+export interface AddonDeclineRow {
+  lawyerId: string
+  name: string | null
+  sent: number
+  declined: number
+  lastDeclinedAt: string | null
+  /** Declined out of sent, 0 to 1. */
+  rate: number
+  /** The server's rule. A badge for the admin; nothing happens to the advocate by itself. */
+  flagged: boolean
+}
+
+export async function apiGetAddonDeclines(): Promise<{ windowDays: number; lawyers: AddonDeclineRow[] }> {
+  return apiFetch('/api/admin/addon-declines')
 }
 
 // ── Admin: payouts ────────────────────────────────────────────────────────────
@@ -1344,6 +1373,7 @@ export interface WalletSummary {
   /** Money the client actually paid in. */
   walletPaise: number
   spendablePaise: number
+  buckets: WalletBuckets
   transactions: WalletTransaction2[]
   /** True while Razorpay is on test keys. */
   testMode: boolean
@@ -1351,6 +1381,20 @@ export interface WalletSummary {
 
 export async function apiGetWallet(): Promise<WalletSummary> {
   return apiFetch('/api/wallet')
+}
+
+export interface CoinPack {
+  id: string
+  priceRupees: number
+  coins: number
+  bonusCoins: number
+  totalCoins: number
+  popular: boolean
+  bestValue: boolean
+}
+
+export async function apiGetCoinPacks(): Promise<CoinPack[]> {
+  return (await apiFetch<{ packs: CoinPack[] }>('/api/wallet/packs')).packs
 }
 
 /** What a top-up did for the consultation it was made for. */
@@ -1362,6 +1406,8 @@ export async function apiCreateTopupOrder(
   amountPaise: number,
   /** "Top up to keep talking": the running consultation and the total minutes wanted. */
   extend?: { consultationId: string; toMinutes: number },
+  /** The pack being bought. Its bonus coins come only with its id and its exact price. */
+  packId?: string,
 ): Promise<{
   orderId: string; amount: number; currency: string; keyId: string; testMode: boolean
 }> {
@@ -1369,6 +1415,7 @@ export async function apiCreateTopupOrder(
     method: 'POST',
     body: JSON.stringify({
       amountPaise,
+      ...(packId ? { packId } : {}),
       ...(extend ? { extendConsultationId: extend.consultationId, extendToMinutes: extend.toMinutes } : {}),
     }),
   })
@@ -1512,10 +1559,14 @@ export interface ChatMessage {
 }
 
 export async function apiGetMessages(
-  consultationId: string
+  consultationId: string,
+  /** The oldest message on screen, to read the page before it. */
+  before?: string,
 ): Promise<{
   conversationId: string
   messages: ChatMessage[]
+  /** Older messages exist than the ones in this page. */
+  hasMore?: boolean
   selfId: string
   status: string
   startedAt: string | null
@@ -1534,7 +1585,7 @@ export async function apiGetMessages(
   /** Whole minutes paid for in total, which is what an extension asks to raise. */
   heldMinutes?: number
 }> {
-  return apiFetch(`/api/consultations/${consultationId}/messages`)
+  return apiFetch(`/api/consultations/${consultationId}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`)
 }
 
 export async function apiSendMessage(

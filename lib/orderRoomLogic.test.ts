@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   mergeMessages, shouldRing, renewDelayMs, secondsUntil, pollDelayMs, notificationHref,
   orderAlerts, filingToRows, rowsToFiling, extendTarget, reusableSendId, addonView, canLeaveCheckout,
-  settingChanges,
+  settingChanges, canDecline, checkQuote, furtherText, revisionsLeftText, slotText,
   type RoomMessage,
 } from './orderRoomLogic.ts'
 
@@ -153,5 +153,53 @@ describe('settingChanges', () => {
     assert.deepEqual(settingChanges({ a: 1, b: 2 }, { a: '1', b: '3' }), { ok: true, changes: { b: 3 } })
     assert.deepEqual(settingChanges({ a: 1 }, { a: '' }), { ok: false, key: 'a' })
     assert.deepEqual(settingChanges({ a: 1 }, { a: 'ten' }), { ok: false, key: 'a' })
+  })
+})
+
+describe('paid requests for extra work', () => {
+  const draft = { title: 'Extra annexure', amount: '375', days: '2', note: 'Draft annexure B' }
+  test('a price at the cap goes through, one paisa over does not', () => {
+    assert.deepEqual(checkQuote('addon', draft, 37_500), {
+      ok: true, quote: { title: 'Extra annexure', amountPaise: 37_500, turnaroundDays: 2, note: 'Draft annexure B' },
+    })
+    assert.deepEqual(checkQuote('addon', { ...draft, amount: '375.01' }, 37_500), { ok: false, message: 'This can be ₹375 at most.' })
+  })
+  test('extra work needs a name, a price, days and a description', () => {
+    for (const bad of [{ title: 'ab' }, { amount: '' }, { amount: '0' }, { days: '0' }, { days: '61' }, { days: '1.5' }, { note: ' ' }]) {
+      assert.equal(checkQuote('addon', { ...draft, ...bad }, 37_500).ok, false, JSON.stringify(bad))
+    }
+  })
+  test('a price for a further revision needs no name and no note', () => {
+    assert.deepEqual(checkQuote('revision', { title: '', amount: '500', days: '1', note: '' }, 50_000), {
+      ok: true, quote: { amountPaise: 50_000, turnaroundDays: 1 },
+    })
+  })
+  test('declining takes ten real characters', () => {
+    assert.equal(canDecline('   too dear   '), false)
+    assert.equal(canDecline('too costly'), true)
+  })
+  test('the second box says when it opens; a used one says nothing', () => {
+    const two = { slot: 2, maxPaise: 25_000, addonId: null }
+    assert.equal(slotText({ ...two, state: 'locked' }, true), 'Opens once request 1 is used. Up to ₹250.')
+    assert.equal(slotText({ ...two, state: 'used' }, true), null)
+    assert.match(slotText({ ...two, state: 'open' }, true)!, /^Up to ₹250\./)
+    assert.match(slotText({ ...two, state: 'open' }, false)!, /only while you are working/)
+  })
+})
+
+describe('revisions past the free ones', () => {
+  const quote = (status: string) => ({ status, amountPaise: 20_000, declineReason: 'It was your mistake' })
+  test('exactly one side is asked to act at each step', () => {
+    for (const [q, mover] of [[null, 'lawyer'], [quote('quoted'), 'client'], [quote('declined'), 'lawyer']] as const) {
+      assert.equal(furtherText('client', q).yourMove, mover === 'client')
+      assert.equal(furtherText('lawyer', q).yourMove, mover === 'lawyer')
+    }
+  })
+  test('the lawyer is shown why the price was declined', () => {
+    assert.equal(furtherText('lawyer', quote('declined')).text, 'The client declined ₹200. Reason: It was your mistake')
+  })
+  test('what asking for a change will do', () => {
+    assert.equal(revisionsLeftText(1, 2), '1 of 2 free revisions left.')
+    assert.match(revisionsLeftText(0, 2), /do it free or send you a price/)
   })
 })

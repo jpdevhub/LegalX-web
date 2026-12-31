@@ -14,6 +14,8 @@ import {
   createSubmitGate, DEFAULT_REFUND_METHOD, formatPaise, refundChoices, refundState, revisionsLeft,
   toLoadState, validateRating, validateRevisionNote, type LoadState, type RefundMethod,
 } from '@/lib/orderLogic'
+import { refundSplitLine } from '@/lib/walletText'
+import { revisionsLeftText } from '@/lib/orderRoomLogic'
 import { StatusBadge, formatDay, formatWhen, serviceTitle } from './OrderBits'
 import { RoomSections } from '@/components/order-room/RoomSections'
 import { useRoom } from '@/components/order-room/useRoom'
@@ -21,8 +23,8 @@ import { useRoom } from '@/components/order-room/useRoom'
 interface Loaded { order: OrderDetail; timeline: OrderTimelineEntry[] }
 
 const REFUND_LABEL: Record<RefundMethod, string> = {
-  coins: 'LX coins (recommended)',
-  razorpay: 'Original payment method',
+  coins: 'Wallet (instant)',
+  razorpay: 'Bank (5–7 days)',
 }
 
 function fileSize(bytes: number): string {
@@ -161,7 +163,11 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
   const steps = buildTimeline(timeline)
   const refund = refundState(order, timeline)
   const cd = order.status === 'new' ? acceptCountdown(order.acceptDeadline, now) : null
-  const choices = refundChoices(order)
+  // Money that came from the wallet goes back there without asking. Only a card
+  // payment leaves a choice, and the server says whether it does.
+  const preview = order.refundPreview ?? null
+  const choices = preview && !preview.canChooseBank ? [DEFAULT_REFUND_METHOD] : refundChoices(order)
+  const split = preview && refundSplitLine(preview)
   const left = revisionsLeft(order)
   const busy = acting !== null
   // Approving closes the order, so it is offered only once the person can
@@ -209,7 +215,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
           <h2 id="accept-h" className="text-display-md text-ink dark:text-white mb-1">{offered ? 'Open to other verified lawyers' : 'Waiting for your lawyer to accept'}</h2>
           <p className="text-body-sm text-body-text dark:text-slate-400">
             {offered
-              ? `Your first lawyer could not take this order. Another verified lawyer can accept it until ${formatWhen(offered.expiresAt)}. If nobody does, you are refunded in full. You can also cancel now. The new lawyer will not see earlier chat or files, so please send any files again.`
+              ? `Your first lawyer could not take this order. Another verified lawyer can accept it until ${formatWhen(offered.expiresAt)}. If nobody does, the price is refunded. You can also cancel now. The new lawyer will not see earlier chat or files, so please send any files again.`
               : cd?.label
               ? (cd.expired
                 ? 'The acceptance window has ended. You can still cancel below and get your money back.'
@@ -230,24 +236,26 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
 
           {confirm === 'cancel' && (
             <div className="mt-4 rounded-lg bg-surface-soft dark:bg-white/5 p-4">
-              <p className="font-semibold text-ink dark:text-white mb-2">Where should your refund go?</p>
+              <p className="font-semibold text-ink dark:text-white mb-2">
+                {preview ? `You get ${formatPaise(preview.amountPaise)} back. ` : ''}{choices.length > 1 ? 'Where should it go?' : 'It goes to your LX wallet straight away.'}
+              </p>
               {!!order.receipt_summary?.platform_fee_paise && (
                 <p className="text-body-sm text-body-text dark:text-slate-300 mb-3">
-                  You get the document price back. The {formatPaise(order.receipt_summary.platform_fee_paise)} platform fee is non-refundable.
+                  {!preview && 'You get the document price back. '}The {formatPaise(order.receipt_summary.platform_fee_paise)} platform fee is non-refundable.
                 </p>
               )}
               <div className="space-y-2 mb-4">
-                {choices.map(m => (
+                {choices.length > 1 && choices.map(m => (
                   <label key={m} className="flex items-start gap-2 text-body-sm text-body-text dark:text-slate-300 cursor-pointer">
                     <input type="radio" name="refund" checked={refundMethod === m} onChange={() => setRefundMethod(m)} disabled={busy} className="mt-1" />
                     <span>
                       <strong className="text-ink dark:text-white">{REFUND_LABEL[m]}</strong>
-                      {m === 'coins' && ' — credited straight back to your LX wallet. A coins refund may include a small bonus.'}
-                      {m === 'razorpay' && ' — returns to your card, UPI or bank; this can take a few working days.'}
+                      {m === 'coins' && ' — as purchased coins, which never expire. Wallet coins cannot be moved to a bank later.'}
+                      {m === 'razorpay' && ' — back to the card, UPI or account you paid with.'}
                     </span>
                   </label>
                 ))}
-                {order.payMethod === 'coins' && <p className="text-[12px] text-muted">You paid with LX coins, so the refund goes back to LX coins.</p>}
+                {split && <p className="text-body-sm text-body-text dark:text-slate-300">{split}</p>}
               </div>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -278,7 +286,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
       {order.status === 'in_progress' && (
         <Callout>
           {order.revisionCount > 0
-            ? `Your lawyer is working on revision ${order.revisionCount} of ${order.maxRevisions}.`
+            ? `Your lawyer is working on revision ${order.revisionCount}.`
             : 'Your lawyer is working on your document.'}
         </Callout>
       )}
@@ -346,7 +354,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
             <div className="rounded-lg bg-surface-soft dark:bg-white/5 p-4">
               <p className="font-semibold text-ink dark:text-white mb-1">Request a revision</p>
               <p className="text-[12px] text-muted mb-3">
-                {left > 0 ? `${left} of ${order.maxRevisions} revisions left.` : `You have used all ${order.maxRevisions} revisions.`}
+                {revisionsLeftText(left, order.maxRevisions)}
               </p>
               {mayRevise ? (
                 <>
@@ -372,13 +380,15 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
                     >Request a revision</button>
                   ) : (
                     <div className="mt-3 text-body-sm">
-                      <p className="mb-2 text-body-text dark:text-slate-300">This uses one of your {left} remaining revisions. Send it?</p>
+                      <p className="mb-2 text-body-text dark:text-slate-300">{left > 0 ? `This uses one of your ${left} free revisions. Send it?` : 'Your lawyer will do it free, send you a price, or refuse. You pay nothing unless you accept a price. Send it?'}</p>
                       <div className="flex gap-2">
                         <button
                           onClick={() => void run('revision', async () => {
-                            await apiRequestRevision(order.id, revisionNote)
+                            const r = await apiRequestRevision(order.id, revisionNote)
                             setRevisionNote('')
-                            setNotice('Revision requested. Your lawyer has been notified with your note.')
+                            setNotice(r.awaitingLawyerChoice
+                              ? 'Sent to your lawyer, who will do it free, send you a price, or refuse.'
+                              : 'Revision requested. Your lawyer has been notified with your note.')
                           })}
                           disabled={busy}
                           className="bg-primary text-white font-semibold px-4 py-2 rounded-md disabled:opacity-60"
@@ -389,7 +399,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
                   )}
                 </>
               ) : (
-                <p className="text-body-sm text-body-text dark:text-slate-400">No revisions are left. You can still approve the document, or contact support if something is wrong.</p>
+                <p className="text-body-sm text-body-text dark:text-slate-400">{room?.furtherRevision ? 'Your last request is still being settled. See “Revision requests” below.' : 'A revision cannot be asked for right now. You can still approve the document, or report a problem below.'}</p>
               )}
             </div>
 

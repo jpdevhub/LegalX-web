@@ -47,7 +47,8 @@ export default function RefundPolicyPage() {
               Once an advocate has accepted and started work, the order can no longer be cancelled for a
               refund from your side, because drafting has begun. If the delivered document does not match
               what was ordered, you can request up to two rounds of revision at no extra cost from the
-              order page. If a revision does not resolve it, raise it through{' '}
+              order page. For a further revision the advocate may do it free, or quote a price of no more
+              than the order price, which you can accept or decline. If a revision does not resolve it, raise it through{' '}
               <Link href="/contact" className="text-primary hover:underline">Contact</Link> or from the
               order itself — our team reviews the order, and a cancellation and refund at that stage is
               decided case by case rather than automatically, since work may already be complete.
@@ -69,8 +70,9 @@ export default function RefundPolicyPage() {
             <h2 className="text-xl font-semibold text-ink dark:text-white mb-3">3. Wallet top-ups and LX Coins</h2>
             <p>
               Every new account starts with a ₹100 welcome credit. That credit is a promotion, not a
-              purchase — it was never paid for, so it is never refunded or converted to cash, and it is
-              spent before anything you add yourself.
+              purchase — it was never paid for, so it is never converted to cash. It expires 3 months after
+              you sign up. Any bonus credit we add to your wallet expires 30 days after it is given. Both
+              are spent before anything you add yourself.
             </p>
             <p className="mt-3">
               Coins you buy by adding money to your wallet are <strong>non-refundable once the top-up is
@@ -84,10 +86,17 @@ export default function RefundPolicyPage() {
           <section>
             <h2 className="text-xl font-semibold text-ink dark:text-white mb-3">4. How a refund reaches you</h2>
             <p>
-              A refund is issued to the original payment method through Razorpay — the same card, UPI ID,
-              netbanking account or wallet the payment was made from. We do not hold refunds as site credit
-              unless you ask us to. Once we process it, Razorpay and your bank typically take{' '}
-              <strong>5–7 business days</strong> to settle it, which is outside our control.
+              <strong>If you paid from your LX wallet</strong>, the refund returns to the wallet straight
+              away, to the same balance it was spent from. Welcome or bonus credit comes back with its
+              original expiry date. Money in the wallet can be spent on LegalX services, and is not paid
+              out to a bank account or card.
+            </p>
+            <p className="mt-3">
+              <strong>If you paid directly by card, UPI or netbanking</strong>, you choose: the wallet,
+              which is instant, or the payment method you used, through Razorpay. Razorpay and your bank
+              typically take <strong>5–7 business days</strong> to settle it, which is outside our
+              control. If an order is cancelled automatically and you have not chosen, the refund goes to
+              your wallet.
             </p>
           </section>
 

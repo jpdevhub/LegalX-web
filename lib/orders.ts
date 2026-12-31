@@ -9,6 +9,7 @@
  */
 
 import { ApiError, apiFetch as rawApiFetch, apiCsrfHeaders, apiGetMe } from './api'
+import type { RefundPreview } from './walletText'
 import type { CreateResponse, PlaceOrderInput, RefundMethod } from './orderLogic'
 
 /**
@@ -94,6 +95,8 @@ export interface OrderDetail extends OrderSummary {
   cancelledAt: string | null
   counterpartyName: string | null
   underReview?: boolean
+  /** What cancelling would return, while the client still can. */
+  refundPreview?: RefundPreview | null
   /** Client only: what they paid, and any difference returned as LX coins after a change of lawyer. */
   paidPaise?: number | null
   offerCreditPaise?: number
@@ -190,7 +193,8 @@ export async function apiCancelOrder(id: string, refundMethod: RefundMethod): Pr
   })
 }
 
-export async function apiRequestRevision(id: string, note: string): Promise<{ order: OrderSummary }> {
+/** `awaitingLawyerChoice`: past the free revisions, so the lawyer decides what happens. */
+export async function apiRequestRevision(id: string, note: string): Promise<{ order: OrderSummary; awaitingLawyerChoice?: boolean }> {
   const trimmed = note.trim()
   return orderFetch(`/api/orders/${encodeURIComponent(id)}/request-revision`, {
     method: 'POST', body: JSON.stringify(trimmed ? { note: trimmed } : {}),
@@ -350,9 +354,9 @@ export type AdminRefund =
   | { ok: true; method: string; amountPaise: number; bonusPaise: number; addonsPaise?: number; duplicate?: boolean }
   | { ok: false; error: string }
 
-/** Cancels and refunds in full. The cancellation can stand while `refund.ok` is false. */
-export async function apiAdminCancelOrder(id: string): Promise<{ ok: true; refund: AdminRefund }> {
-  return orderFetch(`/api/admin/orders/${id}/cancel`, { method: 'POST' })
+/** Cancels and refunds the order's price. The cancellation can stand while `refund.ok` is false. */
+export async function apiAdminCancelOrder(id: string, refundMethod: RefundMethod): Promise<{ ok: true; refund: AdminRefund }> {
+  return orderFetch(`/api/admin/orders/${id}/cancel`, { method: 'POST', body: JSON.stringify({ refundMethod }) })
 }
 
 /** Without `amountPaise` the server returns everything not yet refunded. */
