@@ -2,13 +2,13 @@ import type { NextConfig } from 'next'
 
 // BACKEND_URL: server-side only (no NEXT_PUBLIC_ prefix)
 // Next.js rewrites() run server-side and read this at request-time, not build-time.
-// Set this in Vercel → Environment Variables as: BACKEND_URL = https://legalx-backend-gl4b.onrender.com
+// Set this in Vercel → Environment Variables as: BACKEND_URL = https://legalx-backend-ngj4.onrender.com
 //
 // NEXT_PUBLIC_BACKEND_URL: client-side CSP header generation (build-time)
 // Set this in Vercel too, same value.
 // Production Render URL — used if env vars are not set on Vercel.
-// ALWAYS set BACKEND_URL on Vercel → https://legalx-backend-gl4b.onrender.com
-const RENDER_BACKEND = 'https://legalx-backend-gl4b.onrender.com'
+// ALWAYS set BACKEND_URL on Vercel → https://legalx-backend-ngj4.onrender.com
+const RENDER_BACKEND = 'https://legalx-backend-ngj4.onrender.com'
 const isDev = process.env.NODE_ENV === 'development'
 
 const backendUrl = process.env.BACKEND_URL

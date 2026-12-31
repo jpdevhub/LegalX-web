@@ -27,8 +27,8 @@ jobs:
       - name: Build
         run: npm run build
         env:
-          BACKEND_URL: https://legalx-backend-gl4b.onrender.com
-          NEXT_PUBLIC_BACKEND_URL: https://legalx-backend-gl4b.onrender.com
+          BACKEND_URL: https://legalx-backend-ngj4.onrender.com
+          NEXT_PUBLIC_BACKEND_URL: https://legalx-backend-ngj4.onrender.com
 
       # The footer linked to a service that did not exist, and because it
       # renders on every page Next prefetched that 404 everywhere.
