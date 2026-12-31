@@ -1452,6 +1452,9 @@ export async function apiGetMessages(
   exhausted: boolean
   /** What was really charged. Absent until the backend's P2 release sends it. */
   charged_paise?: number | null
+  /** The time, and the time with the platform fee. Absent before the backend's P3b release. */
+  base_charge_paise?: number
+  total_charged_paise?: number
 }> {
   return apiFetch(`/api/consultations/${consultationId}/messages`)
 }
